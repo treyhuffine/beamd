@@ -27,7 +27,23 @@ beamd whoami --json    # {"loggedIn":false} means there is no login yet
 
 ## 2. Open a tunnel
 
-Start the dev server first (as a background process), then:
+Decide how long the preview needs to work. A detached tunnel forwards
+traffic to an app. It cannot start or restart that app.
+
+- For a handoff, prefer the host's managed preview. In Ri, copy the
+  `preview` entry returned by `get_handoff_context` into `try_it` when
+  available. Ri can restart the configured app when the person opens it.
+  For a standalone demo in Ri, attach the self-contained HTML file.
+- For a direct public URL, confirm the app is intended to be public. Use
+  an existing durable service or run the app under a process supervisor
+  independent of the chat. A terminal job, including one started with
+  `&` or `nohup`, can disappear when the session is cleaned up. Keep
+  private files and unrelated services out of the serving directory.
+- In a fresh command, open the exact local page on `127.0.0.1` and check
+  that it serves the intended app. Use `beamd list --json` to reuse an
+  existing tunnel only if its destination and scope match.
+
+For a new tunnel to a running app:
 
 ```bash
 beamd open 3000 --as web -d --json
@@ -43,8 +59,11 @@ beamd open 3000 --as web -d --json
   `--from worktree` or `--from branch` so each gets its own URL.
 - If the repo has a `beamd.yaml` with `services:`, open a service by name:
   `beamd open api -d --json`.
-- Check `beamd list --json` first and reuse a tunnel that already points at the
-  right port instead of opening a duplicate.
+- Once the launching command has returned, load the same page through
+  the returned HTTPS URL. Check the page content as well as the status.
+  Before sharing, say when the app will stop if its lifetime is limited.
+  If you cannot keep the app running, share a saved copy or explain that
+  the link is temporary.
 
 ## 3. Dev servers that reject the tunnel host
 
@@ -58,8 +77,9 @@ down when the command exits:
 beamd run web --json -- npm run dev
 ```
 
-`run` stays in the foreground for as long as the dev server runs. Start it as a
-background process and read the first line of stdout for the JSON with the `url`.
+`run` stays in the foreground for as long as the dev server runs. For a
+handoff, supervise the whole command outside the chat. Read the first
+line of stdout for the JSON with the `url` and verify both pages as above.
 
 ## 4. List and close
 
@@ -67,6 +87,9 @@ background process and read the first line of stdout for the JSON with the `url`
 beamd list --json    # [{"name":"web","port":3000,"url":"https://...","healthy":true}]
 beamd close web
 ```
+
+In Beamd 0.0.9, `healthy` describes the background agent's connection
+to the edge. A healthy tunnel can still lead to a stopped app.
 
 Detached tunnels keep running after you finish. When the user is done with a
 link you opened, close it, unless they asked to keep it up. Leave tunnels you
@@ -109,8 +132,11 @@ Never print, log or commit an API key.
 
 ## 7. Troubleshooting
 
-- `{"error":"bad gateway"}` from the public URL: nothing is answering on the
-  local port. Start or fix the dev server, then retry.
+- For a 502, check the exact page locally first. If the server stopped,
+  restart it on the same port under a supervisor. Retry the original
+  HTTPS URL before changing the tunnel. If the local page works, compare
+  the listed port and scope, check host restrictions and connection
+  status, then retry the public page. Leave unrelated tunnels alone.
 - `beamd status --json` shows the account, workspace, background agent and
   connection state.
 - After a new `beamd login`, `beamd reload` restarts the background agent with
