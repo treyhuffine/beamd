@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-22
+
 ### Added
 
 - **Tunnel limits per workspace, from the control plane.** A hosted web app can
@@ -37,19 +39,6 @@ All notable changes to beamd are documented here. The format is based on
 - `scripts/perf-edge.sh` load-tests an edge on a virtual machine shaped like the
   hosted server. Results are in `test/perf/results/`.
 
-- **Agent skill:** `skills/beamd/SKILL.md`, installable with
-  `npx skills add dynamismlabs/beamd`. Teaches agents the CLI workflow
-  (login check, `open -d --json`, `run` for dev servers that reject the tunnel
-  host, list/close, team scopes, API keys for CI).
-
-- **Transport (Part B, default-off): QUIC tunnel path with tuned TCP fallback.**
-  The edge can listen on `443/udp`, the agent supports `auto|quic|tcp`,
-  diagnostics report the selected transport/fallback reason, and either
-  `BEAMD_DISABLE_QUIC=true` or `BEAMD_TRANSPORT=tcp` restores the old path.
-  Self-hosted/token clients and edges remain TCP/QUIC-disabled by default;
-  hosted/session clients use `auto`, with hosted edge activation gated on the
-  B4 synthetic suite and production pilot.
-
 ### Changed
 
 - **Higher default limits:** 64 connected clients (was 8), 256 requests in
@@ -75,6 +64,33 @@ All notable changes to beamd are documented here. The format is based on
   the edge's reason. It now shows the reason.
 - The edge accepts 512 TLS handshakes at a time (was 128), so a page that opens
   hundreds of connections at once is no longer cut short.
+
+### Security
+
+- `X-Forwarded-Port` and `X-Forwarded-Prefix` sent by a visitor are removed
+  before a request reaches the tunneled app, like the other forwarding headers.
+  Apps that build redirects or links from them could be steered by a visitor.
+  The edge sets neither.
+
+## [0.0.11] and earlier
+
+### Added
+
+- **Agent skill:** `skills/beamd/SKILL.md`, installable with
+  `npx skills add dynamismlabs/beamd`. Teaches agents the CLI workflow
+  (login check, `open -d --json`, `run` for dev servers that reject the tunnel
+  host, list/close, team scopes, API keys for CI).
+
+- **Transport (Part B, default-off): QUIC tunnel path with tuned TCP fallback.**
+  The edge can listen on `443/udp`, the agent supports `auto|quic|tcp`,
+  diagnostics report the selected transport/fallback reason, and either
+  `BEAMD_DISABLE_QUIC=true` or `BEAMD_TRANSPORT=tcp` restores the old path.
+  Self-hosted/token clients and edges remain TCP/QUIC-disabled by default;
+  hosted/session clients use `auto`, with hosted edge activation gated on the
+  B4 synthetic suite and production pilot.
+
+### Changed
+
 - **TCP fallback correctness:** restore yamux's five-minute graceful-close
   fallback. The former five-second timer could reset a healthy lossy transfer
   and discard an unread buffered response tail, producing `unexpected EOF`.
@@ -96,10 +112,3 @@ All notable changes to beamd are documented here. The format is based on
   edge first, then `beamd reload` the agent. See
   [`docs/transport-performance-spec.md`](docs/transport-performance-spec.md)
   Part A.
-
-### Security
-
-- `X-Forwarded-Port` and `X-Forwarded-Prefix` sent by a visitor are removed
-  before a request reaches the tunneled app, like the other forwarding headers.
-  Apps that build redirects or links from them could be steered by a visitor.
-  The edge sets neither.
