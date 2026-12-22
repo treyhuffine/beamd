@@ -264,18 +264,20 @@ func (s *authLifecycleSession) LocalAddr() net.Addr  { return admissionAddr("loc
 func (s *authLifecycleSession) RemoteAddr() net.Addr { return admissionAddr("remote") }
 
 func newAdmissionEdge(session *admissionSession, streamCapacity, globalCapacity int) (*Edge, *Session) {
+	m := newMetrics()
 	e := &Edge{
 		routes:            make(map[string]*Route),
 		proxies:           make(map[string]*httputil.ReverseProxy),
-		globalStreamSlots: make(chan struct{}, globalCapacity),
-		metrics:           newMetrics(),
+		workspaceSessions: make(map[string]int),
+		streams:           newStreamGate(globalCapacity, globalCapacity, 0, m),
+		metrics:           m,
 		traffic:           newTrafficStore(""),
 	}
 	sess := &Session{
-		transport:   session,
-		kind:        session.Kind(),
-		slug:        "slug",
-		streamSlots: make(chan struct{}, streamCapacity),
+		transport:      session,
+		kind:           session.Kind(),
+		slug:           "slug",
+		streamCapacity: streamCapacity,
 	}
 	e.routes["app.test"] = &Route{session: sess, name: "app"}
 	return e, sess
@@ -292,14 +294,13 @@ func waitAdmissionReleased(t *testing.T, e *Edge, sess *Session) {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if len(e.globalStreamSlots) == 0 && len(sess.streamSlots) == 0 &&
-			sess.activeStreams.Load() == 0 {
+		if e.streams.activeCount() == 0 && sess.activeStreams.Load() == 0 {
 			return
 		}
 		time.Sleep(time.Millisecond)
 	}
-	t.Fatalf("lease did not release: global=%d session=%d active=%d",
-		len(e.globalStreamSlots), len(sess.streamSlots), sess.activeStreams.Load())
+	t.Fatalf("lease did not release: slots=%d active=%d",
+		e.streams.activeCount(), sess.activeStreams.Load())
 }
 
 func TestOpenRouteStreamLeaseHeldUntilStreamDone(t *testing.T) {
@@ -314,8 +315,8 @@ func TestOpenRouteStreamLeaseHeldUntilStreamDone(t *testing.T) {
 	if got := stream.writes.String(); got != "app\n" {
 		t.Fatalf("prefix = %q, want app newline", got)
 	}
-	if len(e.globalStreamSlots) != 1 || len(sess.streamSlots) != 1 {
-		t.Fatal("stream did not hold both admission leases")
+	if e.streams.activeCount() != 1 || sess.streams.active != 1 {
+		t.Fatal("stream did not hold its slot")
 	}
 
 	if err := conn.Close(); err != nil {
@@ -324,7 +325,7 @@ func TestOpenRouteStreamLeaseHeldUntilStreamDone(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
 	}
-	if len(e.globalStreamSlots) != 1 || len(sess.streamSlots) != 1 {
+	if e.streams.activeCount() != 1 || sess.streams.active != 1 {
 		t.Fatal("net.Conn.Close released a lease before Stream.Done")
 	}
 
@@ -499,32 +500,6 @@ func TestProxyPreservesVisitorCancellation(t *testing.T) {
 	})
 }
 
-func TestOpenRouteStreamCapacityIsImmediateAndScoped(t *testing.T) {
-	stream := newAdmissionStream()
-	transport := &admissionSession{stream: stream}
-
-	e, sess := newAdmissionEdge(transport, 1, 1)
-	e.globalStreamSlots <- struct{}{}
-	start := time.Now()
-	_, err := e.openRouteStream(context.Background(), "app.test")
-	if !errors.Is(err, tunnel.ErrCapacity) {
-		t.Fatalf("global capacity error = %v, want ErrCapacity", err)
-	}
-	if time.Since(start) > 100*time.Millisecond {
-		t.Fatal("global capacity rejection queued instead of returning immediately")
-	}
-	<-e.globalStreamSlots
-
-	sess.streamSlots <- struct{}{}
-	_, err = e.openRouteStream(context.Background(), "app.test")
-	if !errors.Is(err, tunnel.ErrCapacity) {
-		t.Fatalf("session capacity error = %v, want ErrCapacity", err)
-	}
-	if len(e.globalStreamSlots) != 0 {
-		t.Fatal("session rejection leaked the already-acquired global lease")
-	}
-}
-
 func TestOpenRouteStreamCancellationAbortsAndReleases(t *testing.T) {
 	stream := newAdmissionStream()
 	transport := &admissionSession{stream: stream}
@@ -660,11 +635,11 @@ func TestLeasedConnAbortsOnNonEOFIOError(t *testing.T) {
 func TestAuthenticatedCapacityHeldUntilSessionDone(t *testing.T) {
 	transport := newAuthLifecycleSession()
 	sess := &Session{
-		transport:   transport,
-		kind:        tunnel.KindQUIC,
-		slug:        "slug",
-		id:          "session",
-		streamSlots: make(chan struct{}, 1),
+		transport:      transport,
+		kind:           tunnel.KindQUIC,
+		slug:           "slug",
+		id:             "session",
+		streamCapacity: 1,
 	}
 	e := &Edge{
 		sessions:  map[*Session]struct{}{sess: {}},
@@ -672,6 +647,8 @@ func TestAuthenticatedCapacityHeldUntilSessionDone(t *testing.T) {
 		proxies:   make(map[string]*httputil.ReverseProxy),
 		authSlots: make(chan struct{}, 1),
 		metrics:   newMetrics(),
+
+		workspaceSessions: map[string]int{"slug": 1},
 	}
 	e.authSlots <- struct{}{}
 

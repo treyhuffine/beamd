@@ -395,7 +395,9 @@ func launchHeldRequests(hc *http.Client, url string, count int) <-chan error {
 	return results
 }
 
-func expectImmediateCapacityResponse(t *testing.T, hc *http.Client, url string) {
+// expectCapacityResponse wants the 503 that comes after waiting for a slot, no
+// sooner and not much later.
+func expectCapacityResponse(t *testing.T, hc *http.Client, url string) {
 	t.Helper()
 	started := time.Now()
 	resp, err := hc.Get(url)
@@ -407,8 +409,8 @@ func expectImmediateCapacityResponse(t *testing.T, hc *http.Client, url string) 
 	if readErr != nil {
 		t.Fatalf("capacity response: %v", readErr)
 	}
-	if elapsed := time.Since(started); elapsed > 250*time.Millisecond {
-		t.Fatalf("capacity response took %v, want <=250ms", elapsed)
+	if elapsed := time.Since(started); elapsed < testStreamWait || elapsed > testStreamWait+250*time.Millisecond {
+		t.Fatalf("capacity response took %v, want about %v", elapsed, testStreamWait)
 	}
 	if resp.StatusCode != http.StatusServiceUnavailable ||
 		resp.Header.Get("Retry-After") != "1" ||
@@ -523,6 +525,8 @@ func TestTransportMatrix_ConcurrentRequests(t *testing.T) {
 	}
 }
 
+const testStreamWait = 300 * time.Millisecond
+
 func TestTransportMatrix_StreamCapacityAndRecovery(t *testing.T) {
 	t.Run("per-session 129th", func(t *testing.T) {
 		holdPort, allStarted, release, closeRelease := startControlledHoldingBackend(t, 128)
@@ -530,6 +534,8 @@ func TestTransportMatrix_StreamCapacityAndRecovery(t *testing.T) {
 		_, edgeAddr := startEdgeCfg(t, map[string]string{"T1": "turing"}, func(cfg *config.Server) {
 			cfg.MaxStreamsPerSession = 128
 			cfg.MaxStreamsTotal = 256
+			cfg.MaxStreamsPerWorkspace = 256
+			cfg.StreamWaitMs = int(testStreamWait.Milliseconds())
 		})
 		c := connectClient(t, edgeAddr, "T1")
 		assertSelectedE2ETransport(t, c)
@@ -553,7 +559,7 @@ func TestTransportMatrix_StreamCapacityAndRecovery(t *testing.T) {
 			t.Fatal("128 per-session streams did not become active")
 		}
 
-		expectImmediateCapacityResponse(t, probeClient, "https://"+probeHost+"/probe")
+		expectCapacityResponse(t, probeClient, "https://"+probeHost+"/probe")
 		release <- struct{}{}
 		waitForSuccessfulProbe(t, probeClient, "https://"+probeHost+"/probe")
 		closeRelease()
@@ -582,6 +588,8 @@ func TestTransportMatrix_StreamCapacityAndRecovery(t *testing.T) {
 		_, edgeAddr := startEdgeCfg(t, map[string]string{"T1": "turing"}, func(cfg *config.Server) {
 			cfg.MaxStreamsPerSession = 128
 			cfg.MaxStreamsTotal = 256
+			cfg.MaxStreamsPerWorkspace = 256
+			cfg.StreamWaitMs = int(testStreamWait.Milliseconds())
 		})
 		for i := range holders {
 			c := connectClient(t, edgeAddr, "T1")
@@ -612,7 +620,7 @@ func TestTransportMatrix_StreamCapacityAndRecovery(t *testing.T) {
 			}
 		}
 
-		expectImmediateCapacityResponse(t, probeClient, "https://"+probeHost+"/probe")
+		expectCapacityResponse(t, probeClient, "https://"+probeHost+"/probe")
 		holders[0].release <- struct{}{}
 		waitForSuccessfulProbe(t, probeClient, "https://"+probeHost+"/probe")
 		for _, h := range holders {

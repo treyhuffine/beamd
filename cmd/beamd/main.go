@@ -152,9 +152,10 @@ func serveCmd(args []string) {
 		os.Exit(1)
 	}
 
-	// Resolve the yamux stream window once from the environment and inject it for
-	// edge.New (transport-performance-spec §8.1). A present-invalid value is fatal.
-	yamuxWindow, err := config.ResolveYamuxWindow()
+	// Read the yamux stream window once from the environment and inject it for
+	// edge.New (transport-performance-spec §8.1). A present-invalid value is
+	// fatal. When it is absent, FinalizeRuntime sizes the window from memory.
+	yamuxWindow, err := config.LookupYamuxWindow()
 	if err != nil {
 		slog.Error("yamux stream window", "err", err.Error())
 		os.Exit(1)

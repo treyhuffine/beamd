@@ -55,6 +55,9 @@ type HealthzResponse struct {
 	LastFallbackReason  string `json:"lastFallbackReason,omitempty"`
 	ReconnectCount      uint64 `json:"reconnectCount"`
 	LastCloseReason     string `json:"lastCloseReason,omitempty"`
+	// AccessProblem explains why the edge refuses the agent's credentials, and
+	// is empty while they are good.
+	AccessProblem string `json:"accessProblem,omitempty"`
 }
 
 // ErrorResponse is returned for HTTP errors with structured detail.

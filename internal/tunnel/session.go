@@ -41,6 +41,9 @@ const (
 	CloseSuperseded ErrorCode = 0x04
 	CloseCapacity   ErrorCode = 0x05
 	CloseIdle       ErrorCode = 0x06
+	// CloseUnavailable means the edge could not check the credential, which
+	// says nothing about whether the credential is good.
+	CloseUnavailable ErrorCode = 0x07
 
 	StreamCanceled ErrorCode = 0x10
 	StreamCapacity ErrorCode = 0x11
@@ -89,8 +92,10 @@ func CloseReason(info CloseInfo) string {
 			return "normal"
 		case CloseShutdown:
 			return "shutdown"
-		case CloseProtocol, CloseAuth:
+		case CloseProtocol:
 			return "protocol"
+		case CloseAuth:
+			return "auth"
 		case CloseIdle:
 			return "idle"
 		default:

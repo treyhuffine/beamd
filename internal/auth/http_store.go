@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -36,15 +37,22 @@ const (
 //	Content-Type: application/json
 //	Body:  {"token": "<the beam bearer token>"}
 //
-//	200 OK  {"kind":"key","slug":"turing"}                  → API key: one scope
-//	200 OK  {"slug":"turing"}                               → same (bare; no kind)
-//	200 OK  {"kind":"session","scopes":[{"slug":"trey"},…]} → user session: a scope SET
-//	200 OK  {"slug":""} / {"scopes":[]}                     → unknown, reject
-//	404 / 401                                               → unknown, reject
+//	200 OK  {"kind":"key","slug":"turing","max_tunnels":25}       → API key: one scope
+//	200 OK  {"slug":"turing"}                                     → same (bare; no kind)
+//	200 OK  {"kind":"session","scopes":[
+//	           {"slug":"trey","max_tunnels":1000},…]}             → user session: a scope SET
+//	200 OK  {"slug":""} / {"scopes":[]}                           → definite reject
+//	anything else                                                 → no answer
+//
+// max_tunnels is optional: how many tunnels the scope may have open at once.
 //
 // For a session the requested scope is authorized against the set; an empty
-// request resolves to the first scope (the default/personal one). Anything
-// non-2xx is a transient error: NOT cached, validation denies.
+// request resolves to the first scope (the default/personal one).
+//
+// "No answer" covers network errors, every status but 200, and a 200 that isn't
+// one of the shapes above. New connections are refused on it, but live sessions
+// are not cut: a 401 means the shared secret is wrong and a 404 that the URL
+// is, neither of which says anything about the token.
 //
 // The verify *result* (single slug, or the scope set) is cached per token
 // (~60s positive / ~5s negative); the requested scope is authorized locally on
@@ -61,14 +69,25 @@ type HTTPStore struct {
 	cache map[string]httpStoreCacheEntry
 }
 
-// httpStoreResult is the cached verify outcome for one token: either a
-// single-scope credential (key/OSS) or a user session carrying a scope set.
+// httpStoreResult is the verify outcome for one token: what it may do, or why
+// it may do nothing.
 type httpStoreResult struct {
-	kind      string          // "session" | "key"
-	slug      string          // key: the one slug
-	scopeSet  map[string]bool // session: membership, for O(1) authorization
-	scopeList []string        // session: ordered; [0] is the default (personal)
-	ok        bool            // false = reject (unknown/revoked)
+	grants []Grant // an API key has one; a session has its scopes, default first
+	key    bool    // an API key, which belongs to one workspace
+	err    error   // wraps ErrRejected or ErrUnavailable
+}
+
+// grantFor picks the grant for a scope, or the default one for "".
+func (r httpStoreResult) grantFor(scope string) (Grant, error) {
+	if r.err != nil {
+		return Grant{}, r.err
+	}
+	for _, g := range r.grants {
+		if scope == "" || g.Slug == scope {
+			return g, nil
+		}
+	}
+	return Grant{}, ErrRejected
 }
 
 type httpStoreCacheEntry struct {
@@ -96,58 +115,50 @@ func (s *HTTPStore) SetTTLs(positive, negative time.Duration) {
 	s.negTTL = negative
 }
 
-func (s *HTTPStore) Resolve(token, requestedScope string) (string, bool) {
-	res := s.lookup(token)
-	if !res.ok {
-		return "", false
+func (s *HTTPStore) Resolve(ctx context.Context, token, requestedScope string) (Grant, error) {
+	s.mu.Lock()
+	e, ok := s.cache[token]
+	s.mu.Unlock()
+	if ok && time.Now().Before(e.expires) {
+		return e.result.grantFor(requestedScope)
 	}
-	switch res.kind {
-	case "session":
-		if requestedScope == "" {
-			if len(res.scopeList) == 0 {
-				return "", false
-			}
-			return res.scopeList[0], true // default = first (personal)
-		}
-		if res.scopeSet[requestedScope] {
-			return requestedScope, true
-		}
-		return "", false // a member-of check failed: not in this user's scopes
-	default: // "key" / bare {slug}
-		if requestedScope == "" || requestedScope == res.slug {
-			return res.slug, true
-		}
-		return "", false
+	res, cacheable := s.fetch(ctx, token)
+	if res.err != nil && errors.Is(res.err, ErrUnavailable) {
+		slog.Warn("auth: HTTPStore verify failed", "err", res.err.Error())
 	}
+	if cacheable {
+		s.store(token, res)
+	}
+	return res.grantFor(requestedScope)
 }
 
-// lookup returns the cached verify result for a token, fetching on a miss.
-// Transient fetch errors are not cached (next call retries) and deny.
-func (s *HTTPStore) lookup(token string) httpStoreResult {
-	s.mu.Lock()
-	if e, ok := s.cache[token]; ok && time.Now().Before(e.expires) {
-		res := e.result
-		s.mu.Unlock()
-		return res
+// Recheck implements Rechecker. A definite answer replaces the cached one, so a
+// client that reconnects right after being cut is not let back in by it. No
+// answer leaves the cache alone.
+//
+// A key that now names another slug is still good: its workspace was renamed.
+func (s *HTTPStore) Recheck(ctx context.Context, token, slug string) (Grant, error) {
+	res, _ := s.fetch(ctx, token)
+	if !errors.Is(res.err, ErrUnavailable) {
+		s.store(token, res)
 	}
-	s.mu.Unlock()
+	if res.key {
+		return res.grants[0], nil
+	}
+	return res.grantFor(slug)
+}
 
-	res, err := s.fetch(token)
-	if err != nil {
-		slog.Warn("auth: HTTPStore verify failed", "err", err.Error())
-		return httpStoreResult{ok: false}
-	}
+func (s *HTTPStore) store(token string, res httpStoreResult) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	ttl := s.ttl
-	if !res.ok {
+	if res.err != nil {
 		ttl = s.negTTL
 	}
-	s.mu.Lock()
 	if len(s.cache) >= httpStoreCacheMax {
 		s.evictLocked()
 	}
 	s.cache[token] = httpStoreCacheEntry{result: res, expires: time.Now().Add(ttl)}
-	s.mu.Unlock()
-	return res
 }
 
 // evictLocked frees room in a full cache: first drop expired entries (the
@@ -171,29 +182,38 @@ func (s *HTTPStore) evictLocked() {
 
 // verifyTokenResponse is the web app's /api/internal/verify-token body. Its
 // field set is guarded against the shared OpenAPI spec by a conformance test
-// (see conformance_test.go); `user` is modelled for completeness though the
-// edge only consumes kind/slug/scopes.
+// (see conformance_test.go); `user` and `role` are modelled for completeness.
+// Slug and Scopes are pointers because only an explicitly empty one rejects.
 type verifyTokenResponse struct {
-	Kind   string `json:"kind"`
-	Slug   string `json:"slug"`
-	User   string `json:"user,omitempty"`
-	Scopes []struct {
-		Slug string `json:"slug"`
-		Role string `json:"role"`
-	} `json:"scopes"`
+	Kind       string              `json:"kind"`
+	Slug       *string             `json:"slug"`
+	MaxTunnels int                 `json:"max_tunnels,omitempty"`
+	User       string              `json:"user,omitempty"`
+	Scopes     *[]verifyTokenScope `json:"scopes"`
 }
 
-func (s *HTTPStore) fetch(token string) (httpStoreResult, error) {
+type verifyTokenScope struct {
+	Slug       string `json:"slug"`
+	Role       string `json:"role"`
+	MaxTunnels int    `json:"max_tunnels,omitempty"`
+}
+
+// fetch asks the endpoint about a token. cacheable is false when the endpoint
+// couldn't be reached or failed, so the next call tries again.
+func (s *HTTPStore) fetch(ctx context.Context, token string) (res httpStoreResult, cacheable bool) {
+	unavailable := func(format string, args ...any) httpStoreResult {
+		return httpStoreResult{err: fmt.Errorf("%w: "+format, append([]any{ErrUnavailable}, args...)...)}
+	}
 	body, _ := json.Marshal(struct {
 		Token string `json:"token"`
 	}{Token: token})
 
-	ctx, cancel := context.WithTimeout(context.Background(), defaultHTTPStoreTimeout)
+	ctx, cancel := context.WithTimeout(ctx, defaultHTTPStoreTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url, bytes.NewReader(body))
 	if err != nil {
-		return httpStoreResult{}, err
+		return unavailable("%w", err), false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if s.secret != "" {
@@ -202,48 +222,52 @@ func (s *HTTPStore) fetch(token string) (httpStoreResult, error) {
 
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return httpStoreResult{}, err
+		return unavailable("%w", err), false
 	}
 	defer resp.Body.Close()
 
 	switch resp.StatusCode {
+	case http.StatusOK:
 	case http.StatusUnauthorized:
 		// 401 is about *beamd's* `Authorization: Bearer <shared secret>`, not the
-		// developer's token — almost always a BEAMD_AUTH_VERIFY_SECRET mismatch
-		// with the web app. Log it loudly (otherwise a misconfigured secret
-		// silently rejects every connection with no signal on this side), then deny.
-		slog.Warn("auth: verify endpoint returned 401 — check BEAMD_AUTH_VERIFY_SECRET matches the web app", "url", s.url)
-		return httpStoreResult{ok: false}, nil
+		// developer's token.
+		return unavailable("verify endpoint returned 401: check BEAMD_AUTH_VERIFY_SECRET matches the web app"), true
 	case http.StatusNotFound:
-		return httpStoreResult{ok: false}, nil
-	case http.StatusOK:
-		// fall through
+		return unavailable("verify endpoint returned 404: check the token_store URL"), true
 	default:
-		return httpStoreResult{}, fmt.Errorf("verify endpoint returned %s", resp.Status)
+		return unavailable("verify endpoint returned %s", resp.Status), false
 	}
 
 	var out verifyTokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return httpStoreResult{}, fmt.Errorf("decode: %w", err)
+		return unavailable("decode: %w", err), false
 	}
 
-	// A user session carries a scope set (explicit kind, or scopes present).
-	if out.Kind == "session" || len(out.Scopes) > 0 {
-		set := make(map[string]bool, len(out.Scopes))
-		list := make([]string, 0, len(out.Scopes))
-		for _, sc := range out.Scopes {
-			if sc.Slug == "" || set[sc.Slug] {
-				continue
+	// A user session carries a scope set (explicit kind, or scopes and no slug).
+	if out.Scopes != nil && (out.Kind == "session" || len(*out.Scopes) > 0 || out.Slug == nil) {
+		for _, scope := range *out.Scopes {
+			if scope.Slug != "" {
+				res.grants = append(res.grants, newGrant(scope.Slug, scope.MaxTunnels))
 			}
-			set[sc.Slug] = true
-			list = append(list, sc.Slug)
 		}
-		return httpStoreResult{kind: "session", scopeSet: set, scopeList: list, ok: len(list) > 0}, nil
+		if len(res.grants) == 0 {
+			res.err = ErrRejected
+		}
+		return res, true
 	}
 
 	// Otherwise a single-scope credential (key / bare {slug}).
-	if out.Slug == "" {
-		return httpStoreResult{ok: false}, nil
+	switch {
+	case out.Slug == nil:
+		return unavailable("verify endpoint returned neither a slug nor scopes"), false
+	case *out.Slug == "":
+		return httpStoreResult{err: ErrRejected}, true
+	default:
+		return httpStoreResult{grants: []Grant{newGrant(*out.Slug, out.MaxTunnels)}, key: true}, true
 	}
-	return httpStoreResult{kind: "key", slug: out.Slug, ok: true}, nil
+}
+
+// newGrant treats a limit that isn't positive as absent, per the contract.
+func newGrant(slug string, maxTunnels int) Grant {
+	return Grant{Slug: slug, MaxTunnels: max(maxTunnels, 0)}
 }

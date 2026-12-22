@@ -32,8 +32,9 @@ type fakeEdge struct {
 	addr   string
 	script func(ctrl tunnel.Stream, sess tunnel.Session, br *bufio.Reader, hello proto.Hello)
 
-	mu    sync.Mutex
-	conns int
+	mu     sync.Mutex
+	conns  int                            // hellos received
+	refuse func(proto.Hello) *proto.Error // non-nil answer: refuse this hello with it
 }
 
 func newFakeEdge(t *testing.T, script func(tunnel.Stream, tunnel.Session, *bufio.Reader, proto.Hello)) *fakeEdge {
@@ -79,15 +80,22 @@ func (fe *fakeEdge) handle(c net.Conn) {
 	}
 	var hello proto.Hello
 	_ = json.Unmarshal(line, &hello)
+	fe.mu.Lock()
+	fe.conns++
+	refuse := fe.refuse
+	fe.mu.Unlock()
+	if refuse != nil {
+		if refusal := refuse(hello); refusal != nil {
+			_ = proto.Write(ctrl, refusal)
+			return
+		}
+	}
 	if err := proto.Write(ctrl, &proto.HelloOK{
 		Type: proto.TypeHelloOK, Slug: "turing",
 		BaseDomain: "test.example.com", ProtoVersion: proto.ProtoVersion,
 	}); err != nil {
 		return
 	}
-	fe.mu.Lock()
-	fe.conns++
-	fe.mu.Unlock()
 	if fe.script != nil {
 		fe.script(ctrl, sess, br, hello)
 	}

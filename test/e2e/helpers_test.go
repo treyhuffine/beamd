@@ -162,6 +162,13 @@ func startEdgeWithCertMgr(t *testing.T, tokens map[string]string) (*edge.Edge, *
 // before the edge starts (e.g. to flip preview_embed on).
 func startEdgeCfg(t *testing.T, tokens map[string]string, mutate func(*config.Server)) (*edge.Edge, string) {
 	t.Helper()
+	return startEdgeStore(t, auth.NewMemoryStore(tokens), 0, mutate)
+}
+
+// startEdgeStore is startEdgeCfg with the credential store of the test's choice,
+// re-checking live sessions every recheck (0 keeps the default).
+func startEdgeStore(t *testing.T, store auth.Store, recheck time.Duration, mutate func(*config.Server)) (*edge.Edge, string) {
+	t.Helper()
 	edgeAddr := freeListenAddr(t)
 	cfg := &config.Server{
 		BaseDomain:         testBaseDomain,
@@ -181,7 +188,10 @@ func startEdgeCfg(t *testing.T, tokens map[string]string, mutate func(*config.Se
 	if err != nil {
 		t.Fatalf("cert manager: %v", err)
 	}
-	e := edge.New(cfg, "test", auth.NewMemoryStore(tokens), mgr)
+	e := edge.New(cfg, "test", store, mgr)
+	if recheck > 0 {
+		e.SetRecheckInterval(recheck)
+	}
 	go func() { _ = e.Serve() }()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
@@ -307,6 +317,7 @@ func startDummyApp(t *testing.T, name string) int {
 			if r.URL.Path == "/__hdrs" {
 				for _, h := range []string{
 					"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host",
+					"X-Forwarded-Port", "X-Forwarded-Prefix",
 					"X-Real-Ip", "Forwarded", "True-Client-Ip", "Cf-Connecting-Ip",
 					"Fastly-Client-Ip", "X-Client-Ip", "X-Cluster-Client-Ip",
 					"Client-Ip", "Proxy-Client-Ip", "X-Original-Forwarded-For",

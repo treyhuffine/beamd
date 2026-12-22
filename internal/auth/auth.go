@@ -6,18 +6,44 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 )
 
+// ErrRejected is a definite no: the token is unknown or revoked, or it can't
+// act in the requested scope.
+var ErrRejected = errors.New("credential rejected")
+
+// ErrUnavailable means the check gave no definite answer, so nothing is known
+// about the credential. A new connection is still refused, but a live session
+// must be left alone.
+var ErrUnavailable = errors.New("credential check unavailable")
+
+// Grant is what an accepted credential may do.
+type Grant struct {
+	// Slug is the scope tunnels register under.
+	Slug string
+	// MaxTunnels is how many tunnels the scope may have open at once, or 0 when
+	// the store sets no limit and the edge's configured one applies.
+	MaxTunnels int
+}
+
 type Store interface {
-	// Resolve authorizes a (token, requestedScope) and returns the slug a
-	// tunnel registers under. requestedScope is "" when the client didn't ask
-	// for a specific scope — use the credential's default. ok=false rejects:
-	// an unknown/revoked token, or a scope this credential can't act in.
-	Resolve(token, requestedScope string) (slug string, ok bool)
+	// Resolve authorizes a (token, requestedScope). requestedScope is "" when
+	// the client didn't ask for a specific scope — use the credential's
+	// default. Errors wrap ErrRejected or ErrUnavailable.
+	Resolve(ctx context.Context, token, requestedScope string) (Grant, error)
+}
+
+// Rechecker is a Store whose answer can change while a session is live. Recheck
+// asks the source again, skipping any cache, whether token may still act in
+// slug.
+type Rechecker interface {
+	Recheck(ctx context.Context, token, slug string) (Grant, error)
 }
 
 type MemoryStore struct {
@@ -32,18 +58,18 @@ func NewMemoryStore(tokens map[string]string) *MemoryStore {
 	return &MemoryStore{tokens: cp}
 }
 
-func (s *MemoryStore) Resolve(token, requestedScope string) (string, bool) {
+func (s *MemoryStore) Resolve(_ context.Context, token, requestedScope string) (Grant, error) {
 	slug, ok := s.tokens[token]
 	if !ok {
-		return "", false
+		return Grant{}, ErrRejected
 	}
 	// A single-scope credential (OSS token / API key): honor an empty request
 	// and an exact match; reject a request for a different scope so a tunnel is
 	// never misrouted to a namespace the token can't use.
 	if requestedScope != "" && requestedScope != slug {
-		return "", false
+		return Grant{}, ErrRejected
 	}
-	return slug, true
+	return Grant{Slug: slug}, nil
 }
 
 // FileStore loads {token: slug} JSON once at construction. Reload on

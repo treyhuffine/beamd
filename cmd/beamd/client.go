@@ -382,6 +382,31 @@ func quietClientLogs() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 }
 
+// reportAccessChange tells someone watching a foreground tunnel that the edge
+// ended its access, or gave it back. It writes to stderr, so --json output
+// stays clean.
+func reportAccessChange(problem string) {
+	if problem == "" {
+		fmt.Fprintln(os.Stderr, "\nbeamd: access restored, the tunnel is coming back")
+		return
+	}
+	fmt.Fprintf(os.Stderr, "\nbeamd: tunnel offline. %s\n", sentence(problem))
+	fmt.Fprintln(os.Stderr, "beamd: still trying, up to 5 minutes apart. If you logged in again or changed the key, restart this command.")
+}
+
+// sentence makes an edge message read as one: capitalized, with a full stop
+// unless it ends in a link the stop would become part of.
+func sentence(s string) string {
+	if s == "" {
+		return s
+	}
+	s = strings.ToUpper(s[:1]) + s[1:]
+	if last := s[strings.LastIndexByte(s, ' ')+1:]; !strings.Contains(last, "://") && !strings.HasSuffix(s, ".") {
+		s += "."
+	}
+	return s
+}
+
 // mustYamuxWindow resolves BEAMD_YAMUX_STREAM_WINDOW_BYTES once for this CLI
 // process, exiting with a clear message on a present-invalid value (§8.1). Every
 // foreground client entry point (open, run, check) funnels through it so they use
@@ -422,6 +447,7 @@ func dialAndRegister(cfg *config.Client, port int, name, scope string, insecure 
 		Scope:                  scope,
 		YamuxStreamWindowBytes: mustYamuxWindow(),
 		Transport:              mustTransport(cfg),
+		OnAccessChange:         reportAccessChange,
 	})
 	cancel()
 	if err != nil {
@@ -518,6 +544,7 @@ func runCmd(args []string) {
 		Scope:                  ctx.Scope,
 		YamuxStreamWindowBytes: mustYamuxWindow(),
 		Transport:              mustTransport(cfg),
+		OnAccessChange:         reportAccessChange,
 	})
 	cancelDial()
 	if err != nil {
@@ -800,6 +827,7 @@ func statusCmd(args []string) {
 			LastFallbackReason  string         `json:"lastFallbackReason,omitempty"`
 			ReconnectCount      uint64         `json:"reconnectCount,omitempty"`
 			LastCloseReason     string         `json:"lastCloseReason,omitempty"`
+			AccessProblem       string         `json:"accessProblem,omitempty"`
 			ProjectFile         string         `json:"projectFile,omitempty"`
 			Services            map[string]int `json:"services,omitempty"`
 		}{
@@ -814,6 +842,7 @@ func statusCmd(args []string) {
 			LastFallbackReason:  healthString(health, func(h *daemon.HealthzResponse) string { return h.LastFallbackReason }),
 			ReconnectCount:      healthUint(health, func(h *daemon.HealthzResponse) uint64 { return h.ReconnectCount }),
 			LastCloseReason:     healthString(health, func(h *daemon.HealthzResponse) string { return h.LastCloseReason }),
+			AccessProblem:       healthString(health, func(h *daemon.HealthzResponse) string { return h.AccessProblem }),
 			ProjectFile:         projectFileLocation(rc),
 			Services:            services,
 		})
@@ -844,6 +873,10 @@ func statusCmd(args []string) {
 		fmt.Printf("tunnel:  %s\n", boolWord(healthy, "connected", "disconnected"))
 		if health != nil && health.Transport != "" {
 			fmt.Printf("transport: %s\n", health.Transport)
+		}
+		if health != nil && health.AccessProblem != "" {
+			fmt.Printf("problem: %s\n", sentence(health.AccessProblem))
+			fmt.Println("         still trying, up to 5 minutes apart; after a new login or key, run `beamd reload`")
 		}
 	}
 }

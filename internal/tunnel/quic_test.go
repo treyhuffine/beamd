@@ -173,7 +173,7 @@ func newTestQUICStream(raw quicBidiStream) *quicStream {
 
 func TestQUICConfigContract(t *testing.T) {
 	client := ClientQUICConfig()
-	server := ServerQUICConfig()
+	server := ServerQUICConfig(QUICMemory{})
 	for name, cfg := range map[string]*quic.Config{"client": client, "server": server} {
 		if cfg.HandshakeIdleTimeout != 10*time.Second ||
 			cfg.MaxIdleTimeout != 75*time.Second ||
@@ -501,7 +501,7 @@ func TestCloseInfoFromQUICClassification(t *testing.T) {
 			codeValid: true,
 			remote:    true,
 			reason:    "peer rejected authentication",
-			label:     "protocol",
+			label:     "auth",
 		},
 		{
 			name:   "idle timeout",
@@ -970,7 +970,7 @@ func TestQUICDialerRetriesAddressSpecificTransportFailures(t *testing.T) {
 func TestQUICSessionIntegrationAndRemoteCloseInfo(t *testing.T) {
 	serverTLS := testServerTLSConfig(t)
 	dataDir := t.TempDir()
-	listener, transport, err := ListenQUIC("127.0.0.1:0", serverTLS, dataDir, nil)
+	listener, transport, err := ListenQUIC("127.0.0.1:0", serverTLS, dataDir, QUICMemory{}, nil)
 	if err != nil {
 		t.Fatalf("ListenQUIC: %v", err)
 	}
@@ -1131,5 +1131,224 @@ func testServerTLSConfig(t *testing.T) *tls.Config {
 			Certificate: [][]byte{der},
 			PrivateKey:  privateKey,
 		}},
+	}
+}
+
+// The server's windows come from the memory budget, and a few streams can't fill
+// their connection's window.
+func TestServerQUICConfigFollowsMemoryBudget(t *testing.T) {
+	small := ServerQUICConfig(QUICMemory{ConnectionWindow: 1 << 20, SharedWindow: 8 << 20})
+	if small.InitialConnectionReceiveWindow != 1<<20 || small.InitialStreamReceiveWindow != 128<<10 ||
+		small.MaxStreamReceiveWindow != 128<<10 {
+		t.Errorf("windows = %d and %d, want 1 MiB and an eighth of it",
+			small.InitialConnectionReceiveWindow, small.InitialStreamReceiveWindow)
+	}
+	large := ServerQUICConfig(QUICMemory{ConnectionWindow: QUICInitialConnectionWindow, SharedWindow: 1 << 30})
+	if large.InitialConnectionReceiveWindow != 16<<20 || large.InitialStreamReceiveWindow != 2<<20 {
+		t.Errorf("windows = %d and %d, want 16 MiB and an eighth of it",
+			large.InitialConnectionReceiveWindow, large.InitialStreamReceiveWindow)
+	}
+}
+
+func TestQUICWindowPoolNeverHandsOutMoreThanItHas(t *testing.T) {
+	pool := newQUICWindowPool(100)
+	a, b, unknown := new(quic.Conn), new(quic.Conn), new(quic.Conn)
+	pool.taken[a], pool.taken[b] = 0, 0
+
+	if pool.allow(unknown, 1) {
+		t.Error("a connection that was never accepted grew its window")
+	}
+	if !pool.allow(a, 60) || !pool.allow(b, 40) {
+		t.Fatal("growth inside the pool was refused")
+	}
+	if pool.allow(b, 1) {
+		t.Error("growth past the pool was allowed")
+	}
+	if pool.free != 0 || pool.taken[a] != 60 || pool.taken[b] != 40 {
+		t.Errorf("pool = %d free, %v taken", pool.free, pool.taken)
+	}
+}
+
+// The first connections start with a full window, a crowd still gets the
+// guaranteed one, and half the pool stays free for connections that grow.
+func TestQUICStartingWindowsShrinkAsThePoolEmpties(t *testing.T) {
+	const guaranteed, size = 1 << 20, 256 << 20
+	pool := newQUICWindowPool(size)
+	configFor := pool.configFor(ServerQUICConfig(QUICMemory{ConnectionWindow: guaranteed, SharedWindow: size}))
+
+	var last uint64
+	ends := make([]context.CancelFunc, 0, 200)
+	for i := range 200 {
+		info := new(quic.ClientInfo)
+		cfg, err := configFor(info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		window := cfg.InitialConnectionReceiveWindow
+		switch {
+		case i == 0 && window != uint64(QUICInitialConnectionWindow):
+			t.Errorf("first connection starts with %d, want %d", window, QUICInitialConnectionWindow)
+		case i > 0 && window > last:
+			t.Errorf("connection %d starts with %d, more than the one before it (%d)", i, window, last)
+		case window < guaranteed:
+			t.Errorf("connection %d starts with %d, under the guaranteed %d", i, window, guaranteed)
+		}
+		last = window
+		ctx, cancel := context.WithCancel(t.Context())
+		pool.connContext(ctx, info)
+		ends = append(ends, cancel)
+	}
+	if pool.free < size/2 {
+		t.Errorf("%d of %d left to grow into, want at least half", pool.free, size)
+	}
+
+	for _, end := range ends {
+		end()
+	}
+	free := func() int64 {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return pool.free
+	}
+	for deadline := time.Now().Add(5 * time.Second); free() != size; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d of %d returned after every connection ended", free(), size)
+		}
+	}
+	if len(pool.starting) != 0 {
+		t.Errorf("%d connections never picked up their starting window", len(pool.starting))
+	}
+}
+
+// A few visitors who stopped reading must not freeze the tunnel for the rest,
+// even when the connection only has its guaranteed window.
+func TestQUICStalledStreamsLeaveRoomForOthers(t *testing.T) {
+	for name, memory := range map[string]QUICMemory{
+		"crowded edge": {ConnectionWindow: MinQUICConnectionWindow},
+		"quiet edge":   {ConnectionWindow: MinQUICConnectionWindow, SharedWindow: 256 << 20},
+	} {
+		t.Run(name, func(t *testing.T) {
+			listener, transport, err := ListenQUIC("127.0.0.1:0", testServerTLSConfig(t), t.TempDir(), memory, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = transport.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			agent, err := NewQUICDialer().Dial(ctx, listener.Addr().String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = agent.CloseWithError(CloseNormal, "done") })
+			go func() { // the app: a big answer to "b", a small one to anything else
+				for {
+					stream, err := agent.AcceptStream(ctx)
+					if err != nil {
+						return
+					}
+					go func() {
+						ask := make([]byte, 1)
+						if _, err := io.ReadFull(stream, ask); err != nil {
+							return
+						}
+						size := 32 << 10
+						if ask[0] == 'b' {
+							size = 32 << 20
+						}
+						_, _ = stream.Write(make([]byte, size))
+						_ = stream.CloseWrite()
+					}()
+				}
+			}()
+
+			edge, err := listener.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := func(what string) Stream {
+				stream, err := edge.OpenStream(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Write([]byte(what)); err != nil {
+					t.Fatal(err)
+				}
+				return stream
+			}
+			for range 6 {
+				// Reads fast at first, as while a socket buffer fills, then stops.
+				_, _ = io.CopyN(io.Discard, ask("b"), 4<<20)
+			}
+			time.Sleep(200 * time.Millisecond) // let them fill their windows
+			for i := range 40 {
+				stream := ask("s")
+				_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+				if n, err := io.Copy(io.Discard, stream); err != nil {
+					t.Fatalf("answer %d stopped after %d bytes beside stalled streams: %v", i, n, err)
+				}
+			}
+		})
+	}
+}
+
+// A real transfer grows the window out of the shared pool, and closing the
+// connection puts it back.
+func TestQUICWindowPoolIsRefilledWhenAConnectionCloses(t *testing.T) {
+	const shared = 32 << 20
+	listener, transport, err := ListenQUIC("127.0.0.1:0", testServerTLSConfig(t), t.TempDir(),
+		QUICMemory{ConnectionWindow: 512 << 10, SharedWindow: shared}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = transport.Close() })
+	pool := listener.(*QUICListener).windows
+	taken := func() int64 {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return shared - pool.free
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	grew := make(chan int64, 1)
+	go func() {
+		session, err := listener.Accept(ctx)
+		if err != nil {
+			return
+		}
+		stream, err := session.AcceptStream(ctx)
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, stream)
+		grew <- taken()
+	}()
+	client, err := NewQUICDialer().Dial(ctx, listener.Addr().String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := client.OpenStream(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Write(make([]byte, 64<<20)); err != nil {
+		t.Fatal(err)
+	}
+	_ = stream.CloseWrite()
+	select {
+	case got := <-grew:
+		if got <= 0 || got > shared {
+			t.Errorf("window grew by %d during a 64 MiB transfer, want something up to %d", got, shared)
+		}
+	case <-ctx.Done():
+		t.Fatal("transfer did not finish")
+	}
+
+	_ = client.CloseWithError(CloseNormal, "done")
+	for deadline := time.Now().Add(5 * time.Second); taken() != 0; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bytes of window were never returned", taken())
+		}
 	}
 }

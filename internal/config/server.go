@@ -10,6 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/dynamismlabs/beamd/internal/naming"
+	"github.com/dynamismlabs/beamd/internal/tunnel"
 )
 
 type Server struct {
@@ -37,13 +38,25 @@ type Server struct {
 	TokenStore         string `yaml:"token_store"`
 	MaxTunnelsPerToken int    `yaml:"max_tunnels_per_token"`
 
-	// Transport admission limits bound the receive-flow-control exposure of
-	// authenticated tunnel sessions. These are concurrency limits, not
-	// bandwidth limits.
-	MaxStreamsPerSession int `yaml:"max_streams_per_session"`
-	MaxStreamsTotal      int `yaml:"max_streams_total"`
-	MaxPreAuthSessions   int `yaml:"max_pre_auth_sessions"`
-	MaxSessionsTotal     int `yaml:"max_sessions_total"`
+	// Transport admission limits. These are concurrency limits, not bandwidth
+	// limits. The per-workspace limits keep one slug from taking every slot;
+	// left at zero they are three quarters of the matching total.
+	MaxStreamsPerSession    int `yaml:"max_streams_per_session"`
+	MaxStreamsPerWorkspace  int `yaml:"max_streams_per_workspace"`
+	MaxStreamsTotal         int `yaml:"max_streams_total"`
+	MaxPreAuthSessions      int `yaml:"max_pre_auth_sessions"`
+	MaxSessionsPerWorkspace int `yaml:"max_sessions_per_workspace"`
+	MaxSessionsTotal        int `yaml:"max_sessions_total"`
+
+	// StreamWaitMs is how long a request waits for a stream slot before it
+	// gets a 503. -1 turns waiting off.
+	StreamWaitMs int `yaml:"stream_wait_ms"`
+
+	// TransportMemoryMB is the most data, in MiB, the edge may hold that clients
+	// have sent and visitors haven't taken yet. Stream and QUIC windows are sized
+	// to stay inside it. At that point the process uses about twice as much. Zero
+	// means a quarter of this machine's memory.
+	TransportMemoryMB int `yaml:"transport_memory_mb"`
 
 	// MetricsToken gates the operator /metrics endpoint (which exposes every
 	// slug, tunnel name, and byte count). Empty = /metrics is DISABLED (404);
@@ -67,8 +80,12 @@ type Server struct {
 	// BEAMD_YAMUX_STREAM_WINDOW_BYTES by the serve entry point and set here before
 	// edge.New (transport-performance-spec §8.1 / §11.1). It governs the
 	// download/response-body direction (agent → edge). `yaml:"-"` keeps it out of
-	// config files; 0 means "unset" and mux applies the 4 MiB default.
+	// config files; 0 means "unset", and FinalizeRuntime picks the largest window
+	// up to 4 MiB that fits TransportMemoryMB.
 	YamuxStreamWindowBytes int64 `yaml:"-"`
+
+	// QUICMemory is derived by FinalizeRuntime from TransportMemoryMB.
+	QUICMemory tunnel.QUICMemory `yaml:"-"`
 
 	// PreviewEmbed, when true, makes the edge strip iframe-blocking
 	// response headers (X-Frame-Options and the CSP frame-ancestors
@@ -94,19 +111,30 @@ type Server struct {
 }
 
 const (
-	DefaultMaxStreamsPerSession = 64
-	DefaultMaxStreamsTotal      = 128
+	DefaultMaxTunnelsPerToken   = 25
+	DefaultMaxStreamsPerSession = 128
+	DefaultMaxStreamsTotal      = 256
 	DefaultMaxPreAuthSessions   = 32
-	DefaultMaxSessionsTotal     = 8
+	DefaultMaxSessionsTotal     = 64
+	DefaultStreamWaitMs         = 2000
 
-	MaxStreamsPerSession = 128
-	MaxStreamsTotal      = 256
-	MaxPreAuthSessions   = 128
-	MaxSessionsTotal     = 8
+	// MaxStreamsPerSession is what one agent can serve at once. The other
+	// maximums only catch typos: memory is what decides how far a machine can
+	// go, and FinalizeRuntime checks that separately.
+	MaxStreamsPerSession = tunnel.AgentMaxStreams
+	MaxStreamsTotal      = 8192
+	MaxPreAuthSessions   = 1024
+	MaxSessionsTotal     = 4096
+	MaxStreamWaitMs      = 30_000
 
-	MaxYamuxWindowExposureBytes  int64 = 1 << 30
-	MaxQUICConnectionWindowBytes int64 = 64 << 20
-	MaxQUICWindowExposureBytes   int64 = 512 << 20
+	// fallbackTransportMemory is the budget when the machine's memory can't be
+	// read.
+	fallbackTransportMemory int64 = 512 << 20
+	minTransportMemoryMB          = 64
+
+	// What releases up to 0.0.11 let each transport hold on any machine.
+	legacyYamuxMemory int64 = 1 << 30
+	legacyQUICMemory  int64 = 512 << 20
 )
 
 // AuthDiscovery is the response body of /.well-known/beam-auth.
@@ -170,6 +198,7 @@ func defaultServer() *Server {
 		MaxStreamsTotal:      DefaultMaxStreamsTotal,
 		MaxPreAuthSessions:   DefaultMaxPreAuthSessions,
 		MaxSessionsTotal:     DefaultMaxSessionsTotal,
+		StreamWaitMs:         DefaultStreamWaitMs,
 	}
 }
 
@@ -227,7 +256,7 @@ func (s *Server) Validate() error {
 		return fmt.Errorf("token_store is required")
 	}
 	if s.MaxTunnelsPerToken <= 0 {
-		s.MaxTunnelsPerToken = 25
+		s.MaxTunnelsPerToken = DefaultMaxTunnelsPerToken
 	}
 	if s.DataDir == "" {
 		s.DataDir = "/var/lib/beamd"
@@ -260,9 +289,9 @@ func (s *Server) Validate() error {
 }
 
 // FinalizeRuntime resolves derived runtime defaults and validates transport
-// capacity. It is intentionally idempotent: LoadServer calls it with the
-// default yamux window, and the serve entry point calls it again after
-// injecting the process-wide BEAMD_YAMUX_STREAM_WINDOW_BYTES value.
+// capacity. It is intentionally idempotent: LoadServer calls it with no yamux
+// window set, and the serve entry point calls it again after injecting the
+// process-wide BEAMD_YAMUX_STREAM_WINDOW_BYTES value.
 //
 // Directly constructed Server values used by tests may call this method too;
 // omitted capacity fields receive their shipped defaults. A wholly
@@ -294,14 +323,17 @@ func (s *Server) FinalizeRuntime() error {
 	if s.MaxSessionsTotal == 0 {
 		s.MaxSessionsTotal = DefaultMaxSessionsTotal
 	}
+	if s.MaxStreamsPerWorkspace == 0 {
+		s.MaxStreamsPerWorkspace = workspaceShare(s.MaxStreamsTotal)
+	}
+	if s.MaxSessionsPerWorkspace == 0 {
+		s.MaxSessionsPerWorkspace = workspaceShare(s.MaxSessionsTotal)
+	}
+	if s.StreamWaitMs == 0 {
+		s.StreamWaitMs = DefaultStreamWaitMs
+	}
 	if s.ListenQUIC == "" {
 		s.ListenQUIC = s.ListenHTTPS
-	}
-	if s.YamuxStreamWindowBytes == 0 {
-		s.YamuxStreamWindowBytes = DefaultYamuxStreamWindowBytes
-	}
-	if err := validateYamuxWindow(s.YamuxStreamWindowBytes); err != nil {
-		return err
 	}
 
 	if s.MaxStreamsPerSession < 1 || s.MaxStreamsPerSession > MaxStreamsPerSession {
@@ -320,6 +352,18 @@ func (s *Server) FinalizeRuntime() error {
 		return fmt.Errorf("max_sessions_total must be between 1 and %d (got %d)",
 			MaxSessionsTotal, s.MaxSessionsTotal)
 	}
+	if s.MaxStreamsPerWorkspace < 1 || s.MaxStreamsPerWorkspace > s.MaxStreamsTotal {
+		return fmt.Errorf("max_streams_per_workspace must be between 1 and max_streams_total (%d) (got %d)",
+			s.MaxStreamsTotal, s.MaxStreamsPerWorkspace)
+	}
+	if s.MaxSessionsPerWorkspace < 1 || s.MaxSessionsPerWorkspace > s.MaxSessionsTotal {
+		return fmt.Errorf("max_sessions_per_workspace must be between 1 and max_sessions_total (%d) (got %d)",
+			s.MaxSessionsTotal, s.MaxSessionsPerWorkspace)
+	}
+	if s.StreamWaitMs != -1 && (s.StreamWaitMs < 1 || s.StreamWaitMs > MaxStreamWaitMs) {
+		return fmt.Errorf("stream_wait_ms must be -1 (off) or between 1 and %d (got %d)",
+			MaxStreamWaitMs, s.StreamWaitMs)
+	}
 
 	if !s.DisableQUIC {
 		if err := validateUDPListenAddress(s.ListenQUIC); err != nil {
@@ -327,24 +371,85 @@ func (s *Server) FinalizeRuntime() error {
 		}
 	}
 
-	yamuxExposure := s.YamuxStreamWindowBytes * int64(s.MaxStreamsTotal)
-	if yamuxExposure > MaxYamuxWindowExposureBytes {
-		return fmt.Errorf(
-			"yamux window exposure exceeds maximum: %s=%d * max_streams_total=%d = %d bytes, maximum %d bytes",
-			YamuxWindowEnvVar, s.YamuxStreamWindowBytes, s.MaxStreamsTotal,
-			yamuxExposure, MaxYamuxWindowExposureBytes,
-		)
+	return s.sizeWindows()
+}
+
+// workspaceShare is the default per-workspace limit: most of the capacity, but
+// never all of it once there is enough to share.
+func workspaceShare(total int) int { return total - total/4 }
+
+// sizeWindows fits the receive windows into the transport memory budget. A
+// window is the data a client may send before the edge has passed it on, so
+// windows times streams is the most a crowd of slow visitors can make the edge
+// hold.
+//
+// When the budget is only a guess from the machine's memory, it steers the
+// windows but doesn't refuse a configuration earlier releases accepted.
+func (s *Server) sizeWindows() error {
+	budget, guessed, err := s.transportMemory()
+	if err != nil {
+		return err
 	}
-	quicExposure := MaxQUICConnectionWindowBytes * int64(s.MaxSessionsTotal)
-	if quicExposure > MaxQUICWindowExposureBytes {
+	streams, sessions := int64(s.MaxStreamsTotal), int64(s.MaxSessionsTotal)
+
+	if s.YamuxStreamWindowBytes == 0 {
+		// With QUIC on, either transport may carry every stream, so split evenly.
+		share := budget
+		if !s.DisableQUIC {
+			share /= 2
+		}
+		s.YamuxStreamWindowBytes = min(DefaultYamuxStreamWindowBytes, max(MinYamuxStreamWindowBytes, share/streams))
+	}
+	if err := validateYamuxWindow(s.YamuxStreamWindowBytes); err != nil {
+		return err
+	}
+	yamux := s.YamuxStreamWindowBytes * streams
+	if yamux > budget && !(guessed && yamux <= legacyYamuxMemory) {
 		return fmt.Errorf(
-			"QUIC window exposure exceeds maximum: connection_window=%d * max_sessions_total=%d = %d bytes, maximum %d bytes",
-			MaxQUICConnectionWindowBytes, s.MaxSessionsTotal, quicExposure,
-			MaxQUICWindowExposureBytes,
-		)
+			"max_streams_total=%d with a TCP window of %d bytes can hold %d MiB, over the %d MiB transport memory budget: lower max_streams_total or %s, or raise transport_memory_mb",
+			streams, s.YamuxStreamWindowBytes, mib(yamux), mib(budget), YamuxWindowEnvVar)
+	}
+
+	if s.DisableQUIC {
+		s.QUICMemory = tunnel.QUICMemory{}
+		return nil
+	}
+	quic := budget - yamux
+	if guessed {
+		quic = max(quic, budget/2)
+	}
+	// Half is guaranteed, split evenly. The rest goes to whoever needs it.
+	window := min(tunnel.QUICInitialConnectionWindow, max(tunnel.MinQUICConnectionWindow, quic/2/sessions))
+	if held := window * sessions; held > quic && !(guessed && held <= legacyQUICMemory) {
+		return fmt.Errorf(
+			"max_sessions_total=%d with QUIC on needs %d MiB of transport memory, but only %d MiB is left for it: lower max_sessions_total, raise transport_memory_mb, or set disable_quic",
+			sessions, mib(held), mib(max(quic, 0)))
+	}
+	s.QUICMemory = tunnel.QUICMemory{
+		ConnectionWindow: window,
+		SharedWindow:     max(quic-window*sessions, 0),
 	}
 	return nil
 }
+
+// transportMemory resolves the budget in bytes: the configured value, else a
+// quarter of the machine's memory. The process needs about twice what it
+// buffers, so a quarter leaves the machine half its memory at worst.
+func (s *Server) transportMemory() (budget int64, guessed bool, err error) {
+	if s.TransportMemoryMB != 0 {
+		if s.TransportMemoryMB < minTransportMemoryMB {
+			return 0, false, fmt.Errorf("transport_memory_mb must be at least %d (got %d)",
+				minTransportMemoryMB, s.TransportMemoryMB)
+		}
+		return int64(s.TransportMemoryMB) << 20, false, nil
+	}
+	if total := machineMemory(); total > 0 {
+		return max(total/4, minTransportMemoryMB<<20), true, nil
+	}
+	return fallbackTransportMemory, true, nil
+}
+
+func mib(bytes int64) int64 { return bytes >> 20 }
 
 func validateConfiguredPartBCapacities(s *Server) error {
 	switch {
@@ -461,9 +566,13 @@ func applyServerEnvOverrides(s *Server) error {
 		dst  *int
 	}{
 		{"BEAMD_MAX_STREAMS_PER_SESSION", &s.MaxStreamsPerSession},
+		{"BEAMD_MAX_STREAMS_PER_WORKSPACE", &s.MaxStreamsPerWorkspace},
 		{"BEAMD_MAX_STREAMS_TOTAL", &s.MaxStreamsTotal},
 		{"BEAMD_MAX_PRE_AUTH_SESSIONS", &s.MaxPreAuthSessions},
+		{"BEAMD_MAX_SESSIONS_PER_WORKSPACE", &s.MaxSessionsPerWorkspace},
 		{"BEAMD_MAX_SESSIONS_TOTAL", &s.MaxSessionsTotal},
+		{"BEAMD_STREAM_WAIT_MS", &s.StreamWaitMs},
+		{"BEAMD_TRANSPORT_MEMORY_MB", &s.TransportMemoryMB},
 	}
 	for _, item := range partBIntEnvs {
 		v, ok := os.LookupEnv(item.name)

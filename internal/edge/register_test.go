@@ -69,15 +69,13 @@ func TestRegisterReclaimsSubsetHostsWithoutGaugeDrift(t *testing.T) {
 		cfg: &config.Server{
 			BaseDomain: "base.test",
 			URLShape:   "hyphen",
-			// Cap of 1: the reconnect must reclaim the dead session's slot rather
-			// than be rejected with over_limit. Before the reclaim was moved ahead
-			// of the cap check, the dead session's still-counted name tripped this.
-			MaxTunnelsPerToken: 1,
 		},
 		routes:    make(map[string]*Route),
 		sessions:  make(map[*Session]struct{}),
 		metrics:   newMetrics(),
 		authSlots: make(chan struct{}, 2),
+
+		workspaceSessions: map[string]int{"acme": 2},
 		// hostnames nil → register derives the single default host for the slug.
 	}
 
@@ -93,19 +91,23 @@ func TestRegisterReclaimsSubsetHostsWithoutGaugeDrift(t *testing.T) {
 		aliasHost   = "api-acmealias.base.test" // a retained rename alias, since dropped
 	)
 
-	dead := &Session{
-		transport: deadTransport,
-		kind:      tunnel.KindYamux,
-		slug:      "acme",
-		names:     map[string]struct{}{"api": {}},
-		hosts:     map[string][]string{"api": {defaultHost, aliasHost}},
-	}
 	live := &Session{
 		transport: liveTransport,
 		kind:      tunnel.KindYamux,
 		slug:      "acme",
 		names:     map[string]struct{}{},
 		hosts:     map[string][]string{},
+	}
+	// Limit of 1: the reconnect must reclaim the dead session's slot rather than
+	// be rejected with over_limit. Before the reclaim was moved ahead of the cap
+	// check, the dead session's still-counted name tripped this.
+	live.tunnelLimit.Store(1)
+	dead := &Session{
+		transport: deadTransport,
+		kind:      tunnel.KindYamux,
+		slug:      "acme",
+		names:     map[string]struct{}{"api": {}},
+		hosts:     map[string][]string{"api": {defaultHost, aliasHost}},
 	}
 	// dropSession releases the authenticated-session lease held by the dead
 	// session. Seed exactly that lease so this focused registration regression

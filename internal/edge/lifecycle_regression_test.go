@@ -325,15 +325,19 @@ func (l *queuedNetListener) Close() error {
 func (l *queuedNetListener) Addr() net.Addr { return admissionAddr("listener") }
 
 func newLifecycleTestEdge() *Edge {
+	m := newMetrics()
 	cfg := &config.Server{
-		BaseDomain:             "edge.test",
-		ListenHTTPS:            "127.0.0.1:0",
-		DisableQUIC:            true,
-		MaxStreamsPerSession:   config.DefaultMaxStreamsPerSession,
-		MaxStreamsTotal:        config.DefaultMaxStreamsTotal,
-		MaxPreAuthSessions:     config.DefaultMaxPreAuthSessions,
-		MaxSessionsTotal:       config.DefaultMaxSessionsTotal,
-		YamuxStreamWindowBytes: config.DefaultYamuxStreamWindowBytes,
+		BaseDomain:           "edge.test",
+		ListenHTTPS:          "127.0.0.1:0",
+		DisableQUIC:          true,
+		MaxStreamsPerSession: config.DefaultMaxStreamsPerSession,
+		MaxStreamsTotal:      config.DefaultMaxStreamsTotal,
+		MaxPreAuthSessions:   config.DefaultMaxPreAuthSessions,
+		MaxSessionsTotal:     config.DefaultMaxSessionsTotal,
+		// Every session here uses the same token, so don't let its workspace
+		// limit get in the way of the edge-wide one.
+		MaxSessionsPerWorkspace: config.DefaultMaxSessionsTotal,
+		YamuxStreamWindowBytes:  config.DefaultYamuxStreamWindowBytes,
 	}
 	return &Edge{
 		cfg:               cfg,
@@ -349,8 +353,9 @@ func newLifecycleTestEdge() *Edge {
 		tlsHandshakeSlots: make(chan struct{}, 128),
 		preAuthSlots:      make(chan struct{}, config.DefaultMaxPreAuthSessions),
 		authSlots:         make(chan struct{}, config.DefaultMaxSessionsTotal),
-		globalStreamSlots: make(chan struct{}, config.DefaultMaxStreamsTotal),
-		metrics:           newMetrics(),
+		workspaceSessions: make(map[string]int),
+		streams:           newStreamGate(config.DefaultMaxStreamsTotal, config.DefaultMaxStreamsTotal, 0, m),
+		metrics:           m,
 		traffic:           newTrafficStore(""),
 		reqSink:           reqlog.NopSink{},
 		reqHeartbeat:      time.Hour,
@@ -614,8 +619,10 @@ func startAuthenticatedLifecycleSession(
 	return session, peer, typ, line
 }
 
-func TestAuthenticatedCapacityRejects9thAndReleasesSlot(t *testing.T) {
+func TestAuthenticatedCapacityRejectsAndReleasesSlot(t *testing.T) {
 	e := newLifecycleTestEdge()
+	e.cfg.MaxSessionsTotal, e.cfg.MaxSessionsPerWorkspace = 8, 9
+	e.authSlots = make(chan struct{}, 8)
 	sessions := make([]*lifecycleSession, 0, 9)
 	peers := make([]net.Conn, 0, 9)
 	t.Cleanup(func() {
