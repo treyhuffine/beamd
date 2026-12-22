@@ -44,7 +44,7 @@ var (
 	clients    = flag.Int("clients", 200, "connected clients")
 	workspaces = flag.Int("workspaces", 0, "workspaces the clients belong to (0 = one each)")
 	visitors   = flag.Int("visitors", 16, "concurrent visitors")
-	oneClient  = flag.Bool("one-client", false, "slow: send every visitor to the client that connected last")
+	oneClient  = flag.Bool("one-client", false, "slow, download and upload: send every visitor to the client that connected last")
 	size       = flag.Int64("size", 100<<20, "bytes per transfer")
 	duration   = flag.Duration("duration", 20*time.Second, "measured time")
 	verifyTime = flag.Duration("verify-time", 80*time.Millisecond, "how long the fake web app takes to check a credential")
@@ -240,7 +240,7 @@ func connectAll(n, port int) ([]tunnel, error) {
 		groups = n
 	}
 	tunnels := make([]tunnel, n)
-	return tunnels, parallel(n, 32, func(i int) error {
+	add := func(i int) error {
 		workspace, name := fmt.Sprintf("w%d", i%groups), fmt.Sprintf("t%d", i)
 		c, err := connect(workspace)
 		if err != nil {
@@ -251,7 +251,12 @@ func connectAll(n, port int) ([]tunnel, error) {
 		}
 		tunnels[i] = tunnel{c, name + "-" + workspace + "." + baseDomain}
 		return nil
-	})
+	}
+	// The last client connects after all the others, for -one-client.
+	if err := parallel(n-1, 32, add); err != nil {
+		return nil, err
+	}
+	return tunnels, add(n - 1)
 }
 
 func parallel(n, width int, do func(i int) error) error {
@@ -574,12 +579,16 @@ func transfer(r result, s *sampler, port int) error {
 	if err != nil {
 		return err
 	}
+	pinged := tunnels
+	if *oneClient {
+		tunnels = tunnels[len(tunnels)-1:]
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *duration)
 	defer cancel()
 	t := &tally{}
 	var moved atomic.Int64
 	pings := make(chan *tally, 1)
-	go func() { pings <- pingAll(ctx, tunnels, 20) }()
+	go func() { pings <- pingAll(ctx, pinged, 20) }()
 	s.begin()
 	started := time.Now()
 	_ = parallel(*visitors, *visitors, func(i int) error {
@@ -610,7 +619,7 @@ func transfer(r result, s *sampler, port int) error {
 	})
 	elapsed := time.Since(started).Seconds()
 	s.end()
-	r["visitors"], r["size_mib"] = *visitors, *size>>20
+	r["clients"], r["visitors"], r["size_mib"] = *clients, *visitors, *size>>20
 	r["mb_per_second"], r["transfers"], r["pings"] = round(float64(moved.Load())/1e6/elapsed), t.summary(), (<-pings).summary()
 	return nil
 }

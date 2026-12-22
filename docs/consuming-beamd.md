@@ -131,7 +131,8 @@ fails with an error that starts with `over_limit` and names the limit.
 ## 8. When access ends
 
 If the API key is revoked, the workspace is paused, or the member is removed,
-the edge cuts the live tunnels within about a minute. Read it from
+the edge cuts the live tunnels in about 30 seconds on average, and within about
+two minutes in every case. Read it from
 `beamd status --json`:
 
 ```json

@@ -406,9 +406,13 @@ per connected client per minute.
 | Empty slug, empty scopes, or this workspace missing from `scopes` | Cuts the client's tunnels and tells it why |
 | No answer | Keeps the tunnels and asks again next minute |
 
-So revoking a key, pausing a workspace or removing a member ends its live
-tunnels in about 30 seconds on average when the web app is healthy. A key whose
-workspace was renamed stays connected under its old address. Restart the
+So when the web app is healthy, revoking a key, pausing a workspace or removing
+a member ends the tunnels of connected clients in about 30 seconds on average,
+and within about two minutes in every case. The longest case is a client that
+connects just after the revoke: the edge may still accept it on a cached answer
+for up to 60 seconds, and then cuts it at its first check.
+
+A key whose workspace was renamed stays connected under its old address. Restart the
 client with the new slug after a rename. Automatic reconnects require the
 same slug that the client received at startup.
 
