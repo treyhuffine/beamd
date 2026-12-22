@@ -6,9 +6,9 @@ windows work and raised the request limit
 **Question:** which limits should the hosted edge run with, and what defaults are
 safe on a small self-hosted server?
 
-**Answer:** the [settings below](#proposed-hosted-settings) for hosted, and the
-new defaults everywhere else. The hosted settings are a proposal. Nothing here
-has been deployed.
+**Answer:** the [settings below](#hosted-settings) for hosted, and the
+new defaults everywhere else. beamd.run has used the hosted settings since
+2026-12-22 (`433439b`).
 
 ## How it was measured
 
@@ -17,8 +17,8 @@ virtual cable. One is the edge, with 2 CPUs and 4 GB of memory like the hosted
 server. The other runs the clients, their apps and the visitors. Nothing touched
 a real edge.
 
-"Old" is v0.0.11 with the settings hosted runs today. "New" is this release with
-the proposed settings. "Reviewed" is commit `bb9dd03`, the version before the
+"Old" is v0.0.11 with the settings beamd.run had before. "New" is this release
+with the hosted settings below. "Reviewed" is commit `bb9dd03`, the version before the
 review, with 512 requests. Every row is one run, in
 [`edge-2026-12-21/results.jsonl`](edge-2026-12-21/results.jsonl) under the name
 in the last column. CPU is a share of one core, so 200% is the whole machine.
@@ -165,9 +165,9 @@ The windows may take half of the machine's memory at worst. The test machine run
 nothing but the edge, so a real 512 MB server that turns QUIC on has little to
 spare in this case. Setting `transport_memory_mb: 192` there leaves more.
 
-## Proposed hosted settings
+## Hosted settings
 
-| Setting | Today | Proposed | Why |
+| Setting | Before | Now | Why |
 |---|---:|---:|---|
 | `max_sessions_total` | 8 | 200 | The starting target. 1,000 clients also ran fine |
 | `max_sessions_per_workspace` | none | 50 | A quarter of the edge |

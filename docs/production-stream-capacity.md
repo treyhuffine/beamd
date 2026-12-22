@@ -1,9 +1,9 @@
 # Production stream-capacity finding
 
-Status: 128 streams per client and 256 across the hosted edge since 2026-09-01
-(`v0.0.9` / `1b70557`). The next release adds bounded waiting, per-workspace
-limits and limits sized from memory. The settings proposed for the hosted edge
-are in [Hosted settings](#hosted-settings) and are not live yet.
+Status: beamd.run allows 128 streams per client, 256 per workspace and 1,024 in
+total since 2026-12-22 (`433439b`), and requests wait briefly for a free slot.
+See [Hosted settings](#hosted-settings). Before that it allowed 128 per client
+and 256 in total, since 2026-09-01 (`v0.0.9` / `1b70557`).
 
 ## What happened
 
@@ -101,10 +101,10 @@ still waiting at the deadline gets the same 503 with `Retry-After` as before.
 
 ## Hosted settings
 
-Proposed on 2026-12-21, not live yet. The measurements behind them are in
+Live on beamd.run since 2026-12-22 17:00 UTC. The measurements behind them are in
 [`decision-2026-12-21-edge-capacity.md`](../test/perf/results/decision-2026-12-21-edge-capacity.md).
 
-`/etc/systemd/system/beamd.service.d/capacity.conf` becomes:
+`/etc/systemd/system/beamd.service.d/capacity.conf`:
 
 ```ini
 [Service]
@@ -117,20 +117,28 @@ Environment=BEAMD_MAX_PRE_AUTH_SESSIONS=128
 Environment=BEAMD_TRANSPORT_MEMORY_MB=2048
 ```
 
-In `/etc/beamd/transport.env`, delete the `BEAMD_YAMUX_STREAM_WINDOW_BYTES` line
-and set `GOMEMLIMIT=2500MiB`. Leave `BEAMD_DISABLE_QUIC=false`. With the 4 MiB
-window still set, the edge refuses to start with these limits.
+`/etc/beamd/transport.env`:
 
-`beamd.yaml` doesn't change.
+```ini
+BEAMD_DISABLE_QUIC=false
+GOMEMLIMIT=2500MiB
+```
+
+Don't set `BEAMD_YAMUX_STREAM_WINDOW_BYTES` here. With the 4 MiB window used
+before, the edge refuses to start with these limits. `beamd.yaml` sets none of
+them.
 
 ### Rolling out
+
+These are the steps used on 2026-12-22. The connected client was back within
+about 2 seconds of each restart, with all of its 25 tunnels.
 
 Deploy the web change first. Check that `verify-token` returns `max_tunnels`
 and `workspace_id` for both API keys and login scopes. A workspace and its
 retained aliases must have the same ID. The edge picks its accounting key
 when the client connects, so a mixed rollout can split the workspace's limits.
 
-The new binary also starts with today's settings, so upgrade in two steps and
+The new binary also starts with the old settings, so upgrade in two steps and
 check each one. Every restart drops the tunnels for a second or two while the
 clients reconnect.
 
@@ -142,9 +150,15 @@ clients reconnect.
    `quic_stream_window_bytes=1398101` and `yamux_stream_window_bytes=1048576`.
 4. Watch `beam_transport_capacity_rejections_total`,
    `beam_transport_stream_waits_total` and
-   `beam_credential_rechecks_total{result="unavailable"}`.
+   `beam_credential_rechecks_total{result="unavailable"}`. They need a
+   `metrics_token`, which beamd.run doesn't set. Without it, watch the log for
+   `credential check failed`.
 
 ### Rolling back
+
+The files from before the upgrade are on the server:
+`/usr/local/bin/beamd.pre-433439b` and, in `/etc/beamd/rollback-pre-433439b/`,
+`capacity.conf` and `transport.env`.
 
 To undo only the limits, restore the two files, run `systemctl daemon-reload` and
 restart.
