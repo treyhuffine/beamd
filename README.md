@@ -372,7 +372,7 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `disable_quic` | defaults to true | Permanent compiled/self-hosted default and edge-wide QUIC kill switch. The hosted deployment explicitly sets false after its rollout gates pass. Disabled mode does not bind UDP or read QUIC keys |
 | `max_sessions_total` | omitted/0 = automatic | Resource guard for connected clients: one per 8 MiB of machine/container RAM, up to 4096; 64 if memory is unknown |
 | `max_sessions_per_workspace` | omitted/0 = full total when self-hosted; 75% with HTTP token store | Connected clients one workspace may have; positive = operator override |
-| `max_streams_total` | omitted/0 = automatic | Transport memory budget / 2 MiB, at least the per-session limit, up to 8192; 256 if memory is unknown. A WebSocket or long download holds a slot |
+| `max_streams_total` | omitted/0 = automatic | Transport memory budget / 8 MiB, at least the per-session limit, up to 8192; 256 if memory is unknown. A WebSocket or long download holds a slot |
 | `max_streams_per_workspace` | omitted/0 = full total when self-hosted; 75% with HTTP token store | Requests in flight for one workspace; positive = operator override |
 | `max_streams_per_session` | defaults to 128, which is also the maximum | Requests in flight at once for one client. Agents older than 0.0.9 get 64 |
 | `stream_wait_ms` | defaults to 2000; maximum 30000 | How long a request waits for a free slot before it gets a 503. `-1` turns waiting off |
@@ -398,9 +398,8 @@ bound connected clients and concurrent requests so the process can stay up.
 
 On Linux the automatic totals use reported machine memory, including a lower
 container or systemd memory limit. At 512 MiB usable RAM the defaults are 64
-clients and 128 request slots; at 4 GiB they are 512 clients and 1024 request
-slots. Unknown memory (including
-macOS) falls back to 64 and 256. Positive configured values keep their values.
+clients and 128 request slots; at 4 GiB they are 512 clients and 256 request
+slots. Unknown memory (including macOS) falls back to 64 and 256. Positive configured values keep their values.
 Self-hosted workspaces can use all of those slots; HTTP token stores default to
 75% per workspace for shared-service fairness.
 

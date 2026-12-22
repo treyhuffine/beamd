@@ -22,7 +22,7 @@ disable_quic: true
 # Resource guards, not plan quotas. Omit the totals (or set 0) to size them
 # from memory. A positive value overrides the automatic choice.
 # max_sessions_total: 512          # 4 GiB machine: 1 MiB/client, 1/8 of RAM
-# max_streams_total: 1024          # 4 GiB machine: 1 MiB TCP windows, 2x overhead
+# max_streams_total: 256           # 4 GiB machine: 4 MiB TCP windows, 2x overhead
 max_streams_per_session: 128       # agent handler ceiling; keep this guard
 max_pre_auth_sessions: 32          # concurrent logins, not connected clients
 stream_wait_ms: 2000               # wait for a free slot before a 503; -1 = off

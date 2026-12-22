@@ -358,7 +358,7 @@ func TestLoadServer_ZeroTotalsAreAutomatic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.MaxStreamsTotal != 1024 || cfg.MaxSessionsTotal != 512 {
+	if cfg.MaxStreamsTotal != 256 || cfg.MaxSessionsTotal != 512 {
 		t.Fatalf("automatic totals = streams %d clients %d", cfg.MaxStreamsTotal, cfg.MaxSessionsTotal)
 	}
 }

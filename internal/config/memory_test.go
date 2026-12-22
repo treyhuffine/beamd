@@ -202,7 +202,7 @@ func TestAutomaticCapacityAndWorkspaceDefaults(t *testing.T) {
 	t.Cleanup(func() { machineMemory = real })
 	for _, tt := range []struct{ memory, clients, streams int64 }{
 		{0, 64, 256}, {128, 16, 128}, {512, 64, 128},
-		{1024, 128, 256}, {4096, 512, 1024}, {65536, 4096, 8192},
+		{1024, 128, 128}, {4096, 512, 256}, {65536, 4096, 4096}, {262144, 4096, 8192},
 	} {
 		machineMemory = func() int64 { return tt.memory << 20 }
 		for _, hosted := range []bool{false, true} {
@@ -228,6 +228,25 @@ func TestAutomaticCapacityAndWorkspaceDefaults(t *testing.T) {
 			if err := s.FinalizeRuntime(); err != nil || !reflect.DeepEqual(*s, before) {
 				t.Fatalf("not idempotent: %v", err)
 			}
+		}
+	}
+}
+
+// An older setup may pin the documented 4 MiB window after LoadServer has
+// already finalized automatic totals. A second finalization must still start.
+func TestAutomaticStreamsKeepDocumentedWindowUpgradeWorking(t *testing.T) {
+	real := machineMemory
+	t.Cleanup(func() { machineMemory = real })
+	for _, memory := range []int64{512, 1024, 4096, 8192, 16384} {
+		machineMemory = func() int64 { return memory << 20 }
+		cfg := defaultServer()
+		cfg.ListenHTTPS = ":8443"
+		if err := cfg.FinalizeRuntime(); err != nil {
+			t.Fatal(err)
+		}
+		cfg.YamuxStreamWindowBytes = 4 << 20
+		if err := cfg.FinalizeRuntime(); err != nil {
+			t.Fatalf("upgrade at %d MiB: %v", memory, err)
 		}
 	}
 }

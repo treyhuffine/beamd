@@ -17,7 +17,7 @@ All notable changes to beamd are documented here. The format is based on
 - Self-hosted workspaces can use the edge's full client and stream capacity.
   HTTP token stores retain 75% per-workspace defaults. Positive operator caps
   keep their values. Total guards can be omitted or set to 0 for memory-based
-  sizing: one client per 8 MiB RAM (up to 4096), and one stream per 2 MiB of
+  sizing: one client per 8 MiB RAM (up to 4096), and one stream per 8 MiB of
   transport budget (up to 8192). Unknown memory uses 64 clients/256 streams.
   The per-client stream ceiling, login and handshake guards remain in place.
 - `over_limit` errors on self-hosted edges name the operator setting to change.

@@ -318,8 +318,9 @@ func (s *Server) FinalizeRuntime() error {
 		if budget, _, err := s.transportMemory(); err != nil {
 			return err
 		} else if s.TransportMemoryMB > 0 || machineMemory() > 0 {
-			// Aim for a 1 MiB TCP window with 2x buffering overhead.
-			s.MaxStreamsTotal = int(min(int64(MaxStreamsTotal), max(int64(s.MaxStreamsPerSession), budget/(2<<20))))
+			// Leave room for the documented 4 MiB TCP window with 2x
+			// buffering overhead. Smaller machines use smaller windows.
+			s.MaxStreamsTotal = int(min(int64(MaxStreamsTotal), max(int64(s.MaxStreamsPerSession), budget/(2*DefaultYamuxStreamWindowBytes))))
 		}
 	}
 	if s.MaxPreAuthSessions == 0 {

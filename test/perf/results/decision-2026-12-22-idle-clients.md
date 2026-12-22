@@ -8,7 +8,7 @@ clients, 750 per workspace**, keeping the current stream and memory settings.
 
 `scripts/perf-edge.sh` booted an edge with 2 CPUs / 4096 MiB and a separate
 6-CPU / 6144-MiB load VM, joined only by a private virtual cable. The edge
-binary was built from this PR's working tree using Go 1.26.12, Linux ARM64,
+binary was built from the code recorded in commit `596953f` using Go 1.26.12, Linux ARM64,
 CGO disabled. Its SHA-256 is
 `cb836f3d1f7b3fdc497b9b672ef8bae4a7313f897a9bf1c287a49384af89969a`.
 The code patch against `559d855` (server/config, access, edge, auth and init)
@@ -26,6 +26,10 @@ across the whole group, not 50 per client. RSS comes from `/proc/<pid>/status`;
 CPU seconds from `/proc/<pid>/stat`. CPU percentage is a share of **one** core
 (200% would saturate this VM). RSS deltas include routes, authentication state
 and retained handshake allocations; they are not just live Go heap sizes.
+
+A later change sizes automatic stream totals around 4 MiB windows for upgrade
+compatibility. These measurements use explicit totals and no window override;
+that change does not alter their admission or window sizes.
 
 All runs used these explicit guards, so autosizing did not influence the result:
 
@@ -59,8 +63,11 @@ All clients stayed connected. Every HTTP request in the trickle samples returned
 200, with no recorded stream waits or capacity refusals. The keepalive-only
 cost was about **96–99 KiB/client over TCP** and **113–116 KiB/client over QUIC**.
 At 1000 clients plus 50 HTTP requests/s, the entire edge still used under
-**200 MiB RSS and 4% of one CPU core**.
+**220 MiB RSS and 5% of one CPU core**.
 
+Normalizing whole-process CPU by client count gives roughly 6–7 microseconds
+of CPU per second per idle TCP client and 7–9 for QUIC. These are averages,
+not a bound on an individual client or on active-request CPU.
 
 Per-client cost is `(settled RSS - empty RSS) / connected clients`, not total
 RSS divided by clients. The 1 MiB/client capacity allowance is deliberately
