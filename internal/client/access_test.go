@@ -16,6 +16,21 @@ import (
 	"github.com/dynamismlabs/beamd/internal/tunnel"
 )
 
+func TestJitterRespectsRetryCeiling(t *testing.T) {
+	for _, tt := range []struct{ delay, ceiling, low, high time.Duration }{
+		{time.Second, DefaultReconnectMax, 750 * time.Millisecond, 1250 * time.Millisecond},
+		{DefaultReconnectMax, DefaultReconnectMax, 22500 * time.Millisecond, 30 * time.Second},
+		{DefaultAccessRetry, DefaultAccessRetry, 225 * time.Second, 5 * time.Minute},
+		{time.Second, time.Nanosecond, time.Nanosecond, time.Nanosecond},
+	} {
+		for range 100 {
+			if got := jitter(tt.delay, tt.ceiling); got < tt.low || got > tt.high {
+				t.Fatalf("jitter(%v, %v) = %v, want %v to %v", tt.delay, tt.ceiling, got, tt.low, tt.high)
+			}
+		}
+	}
+}
+
 // problems records what the client tells the person watching it.
 type problems struct {
 	mu  sync.Mutex

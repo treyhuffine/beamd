@@ -1077,7 +1077,7 @@ func (c *Client) manage() {
 				case <-c.closed:
 					return
 				case <-c.retryNow:
-				case <-time.After(jitter(backoff)):
+				case <-time.After(jitter(backoff, maxBackoff)):
 				}
 				backoff = min(backoff*2, maxBackoff)
 			}
@@ -1166,7 +1166,7 @@ func (c *Client) replayLoop() {
 			return
 		case <-s.transport.Done():
 			return
-		case <-time.After(jitter(backoff)):
+		case <-time.After(jitter(backoff, c.opts.ReconnectMax)):
 		}
 		backoff *= 2
 		if backoff > c.opts.ReconnectMax {
@@ -1470,8 +1470,10 @@ func dialLocalBackend(
 	return dialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 }
 
-func jitter(d time.Duration) time.Duration {
-	// ±25% jitter so reconnect storms don't synchronize.
-	delta := time.Duration(rand.Int63n(int64(d / 2)))
-	return d - d/4 + delta
+func jitter(d, ceiling time.Duration) time.Duration {
+	// Draw from the bounded range so retries still spread out at the ceiling.
+	d = min(d, ceiling)
+	low := d - d/4
+	high := d + min(d/4, ceiling-d)
+	return low + time.Duration(rand.Int63n(int64(high-low)+1))
 }
