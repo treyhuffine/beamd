@@ -1325,7 +1325,7 @@ func newTerminalDualEdge(t *testing.T, reply func(tunnel.Stream) error) *termina
 		if err != nil {
 			t.Fatalf("listen TCP: %v", err)
 		}
-		quicListener, quicIO, err = tunnel.ListenQUIC(rawTCP.Addr().String(), tlsConfig, keyDir, tunnel.QUICMemory{}, nil)
+		quicListener, quicIO, err = tunnel.ListenQUIC(rawTCP.Addr().String(), tlsConfig, keyDir, 0, nil)
 		if err == nil {
 			break
 		}

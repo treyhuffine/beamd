@@ -54,7 +54,7 @@ type quicListenFunc func(
 	string,
 	*tls.Config,
 	string,
-	tunnel.QUICMemory,
+	int64,
 	func(error),
 ) (tunnel.Listener, io.Closer, error)
 
@@ -452,7 +452,7 @@ func (e *Edge) Serve() error {
 		if listenQUIC == nil {
 			listenQUIC = tunnel.ListenQUIC
 		}
-		quicLn, quicIO, err = listenQUIC(e.cfg.ListenQUIC, quicTLS, e.cfg.DataDir, e.cfg.QUICMemory, e.observeQUICAttempt)
+		quicLn, quicIO, err = listenQUIC(e.cfg.ListenQUIC, quicTLS, e.cfg.DataDir, e.cfg.QUICStreamWindowBytes, e.observeQUICAttempt)
 		if err != nil {
 			_ = ln.Close()
 			return fmt.Errorf("listen QUIC %s: %w", e.cfg.ListenQUIC, err)
@@ -510,8 +510,7 @@ func (e *Edge) Serve() error {
 		"listen_quic", e.cfg.ListenQUIC,
 		"transports", transports,
 		"yamux_stream_window_bytes", e.cfg.YamuxStreamWindowBytes,
-		"quic_connection_window_bytes", e.cfg.QUICMemory.ConnectionWindow,
-		"quic_shared_window_bytes", e.cfg.QUICMemory.SharedWindow,
+		"quic_stream_window_bytes", e.cfg.QUICStreamWindowBytes,
 		"max_sessions_total", e.cfg.MaxSessionsTotal,
 		"max_sessions_per_workspace", e.cfg.MaxSessionsPerWorkspace,
 		"max_streams_total", e.cfg.MaxStreamsTotal,

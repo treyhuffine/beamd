@@ -32,8 +32,8 @@ stream_wait_ms: 2000               # wait for a free slot before a 503; -1 = off
 # max_sessions_per_workspace: 48
 # max_streams_per_workspace: 192
 
-# Most data, in MiB, to hold for visitors who read slowly. The process uses
-# about twice this at worst. Defaults to a quarter of this machine's memory.
+# Most memory, in MiB, to use for data that slow visitors haven't taken yet.
+# Defaults to half of this machine's memory.
 # transport_memory_mb: 512
 
 acme_email: ops@example.com

@@ -29,8 +29,8 @@ All notable changes to beamd are documented here. The format is based on
 - **A short wait instead of an instant 503.** A request that finds every stream
   slot taken waits up to `stream_wait_ms` (default 2 seconds) for one to free
   up. After that it gets the same 503 as before.
-- `transport_memory_mb` sets how much data the edge may hold for visitors who
-  read slowly. It defaults to a quarter of the machine's memory.
+- `transport_memory_mb` sets how much memory the edge may use for data that slow
+  visitors haven't taken yet. It defaults to half of the machine's memory.
 - New metrics: `beam_transport_stream_waits_total`,
   `beam_transport_stream_wait_seconds_total`, `beam_transport_streams_waiting`
   and `beam_credential_rechecks_total`.
@@ -55,13 +55,13 @@ All notable changes to beamd are documented here. The format is based on
 - **Higher default limits:** 64 connected clients (was 8), 256 requests in
   flight (was 128) and 128 per client (was 64). They fit a server with 512 MB of
   memory. The old maximums of 8 clients and 256 requests are gone.
-- **Windows are sized from memory.** The TCP receive window defaults to the
-  largest one up to 4 MiB that fits `transport_memory_mb`, and QUIC connections
-  share a pool that fits it too. On a small or busy edge a single large
-  long-distance download over TCP can be slower than before.
-  `BEAMD_YAMUX_STREAM_WINDOW_BYTES` still overrides the window.
-- The memory check for QUIC no longer runs when QUIC is off, and it now uses the
-  windows QUIC really gets.
+- **Windows are sized from memory.** Each request gets the largest receive window
+  that fits `transport_memory_mb`: up to 4 MiB over TCP and 16 MiB over QUIC. It
+  depends on `max_streams_total`, not on how many clients are connected. On an
+  edge that allows many requests at once, a single large long-distance download
+  can be slower than before. `BEAMD_YAMUX_STREAM_WINDOW_BYTES` still overrides
+  the TCP window.
+- The number of connected clients no longer counts toward the QUIC memory check.
 - `over_limit` and `bad_token` messages name the workspace, the limit and what
   to do. The codes are the same.
 - When the control plane can't be reached, a new connection is refused with
@@ -69,8 +69,8 @@ All notable changes to beamd are documented here. The format is based on
   counts as unreachable too. Only a `200` with no workspace is a refusal.
 - **Slow visitors no longer freeze a tunnel over QUIC.** A few visitors who
   stopped reading a large download could use up a client's whole receive window,
-  and every other visitor of that client got a 502. One request may now hold at
-  most an eighth of it.
+  and every other visitor of that client got a 502. Requests no longer share a
+  window, so any number of them can stall without holding up the rest.
 - Over TCP, a refused client could sometimes report a closed session instead of
   the edge's reason. It now shows the reason.
 - The edge accepts 512 TLS handshakes at a time (was 128), so a page that opens

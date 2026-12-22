@@ -4,8 +4,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/dynamismlabs/beamd/internal/tunnel"
 )
 
 func TestAvailableMemory(t *testing.T) {
@@ -57,40 +55,43 @@ func finalize(t *testing.T, mutate func(*Server)) (*Server, error) {
 	return cfg, cfg.FinalizeRuntime()
 }
 
-// With a configured budget, the windows handed to the transports never add up
-// to more than it.
+// heldAtWorst is the memory the windows take when every stream slot is held by a
+// visitor who stopped reading.
+func heldAtWorst(cfg *Server) (yamux, quic int64) {
+	streams := int64(cfg.MaxStreamsTotal)
+	return cfg.YamuxStreamWindowBytes * streams * 2, cfg.QUICStreamWindowBytes * streams * 3 / 2
+}
+
+// With a configured budget, neither transport's windows can take more than it.
 func TestWindowsStayInsideTheMemoryBudget(t *testing.T) {
 	tests := []struct {
-		name              string
-		memoryMB          int
-		sessions, streams int
-		quic              bool
-		wantYamux         int64
-		wantConnection    int64
+		name      string
+		memoryMB  int
+		streams   int
+		quic      bool
+		wantYamux int64
+		wantQUIC  int64
 	}{
-		{"hosted, QUIC on", 2048, 200, 512, true, 2 << 20, 2684354},
-		{"small server, TCP only", 256, 64, 256, false, 1 << 20, 0},
-		{"small server, QUIC on", 256, 64, 256, true, 512 << 10, 1 << 20},
-		{"plenty of memory", 16384, 64, 256, true, 4 << 20, 16 << 20},
+		{"hosted", 2048, 1024, true, 1 << 20, 1398101},
+		{"half the streams, twice the window", 2048, 512, true, 2 << 20, 2796202},
+		{"small server, TCP only", 256, 256, false, 512 << 10, 0},
+		{"small server, QUIC on", 256, 256, true, 512 << 10, 699050},
+		{"plenty of memory", 16384, 256, true, 4 << 20, 16 << 20},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := finalize(t, func(s *Server) {
-				s.TransportMemoryMB = tt.memoryMB
-				s.MaxSessionsTotal, s.MaxStreamsTotal = tt.sessions, tt.streams
-				s.DisableQUIC = !tt.quic
+				s.TransportMemoryMB, s.MaxStreamsTotal, s.DisableQUIC = tt.memoryMB, tt.streams, !tt.quic
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			yamux := cfg.YamuxStreamWindowBytes * int64(tt.streams)
-			quic := cfg.QUICMemory.ConnectionWindow*int64(tt.sessions) + cfg.QUICMemory.SharedWindow
-			if budget := int64(tt.memoryMB) << 20; yamux+quic > budget {
-				t.Errorf("windows can hold %d + %d bytes, budget is %d", yamux, quic, budget)
+			if yamux, quic := heldAtWorst(cfg); max(yamux, quic) > int64(tt.memoryMB)<<20 {
+				t.Errorf("windows can take %d (TCP) or %d (QUIC) bytes, budget is %d MiB", yamux, quic, tt.memoryMB)
 			}
-			if cfg.YamuxStreamWindowBytes != tt.wantYamux || cfg.QUICMemory.ConnectionWindow != tt.wantConnection {
+			if cfg.YamuxStreamWindowBytes != tt.wantYamux || cfg.QUICStreamWindowBytes != tt.wantQUIC {
 				t.Errorf("windows = %d and %d, want %d and %d",
-					cfg.YamuxStreamWindowBytes, cfg.QUICMemory.ConnectionWindow, tt.wantYamux, tt.wantConnection)
+					cfg.YamuxStreamWindowBytes, cfg.QUICStreamWindowBytes, tt.wantYamux, tt.wantQUIC)
 			}
 			again := *cfg
 			if err := again.FinalizeRuntime(); err != nil || !reflect.DeepEqual(again, *cfg) {
@@ -100,24 +101,45 @@ func TestWindowsStayInsideTheMemoryBudget(t *testing.T) {
 	}
 }
 
+// Connected clients share the stream slots, so more of them don't make anyone's
+// window smaller.
+func TestWindowsDoNotDependOnClients(t *testing.T) {
+	var want *Server
+	for _, sessions := range []int{1, 200, MaxSessionsTotal} {
+		cfg, err := finalize(t, func(s *Server) {
+			s.TransportMemoryMB, s.MaxSessionsTotal, s.DisableQUIC = 256, sessions, false
+		})
+		if err != nil {
+			t.Fatalf("%d clients: %v", sessions, err)
+		}
+		if want == nil {
+			want = cfg
+		}
+		if cfg.QUICStreamWindowBytes != want.QUICStreamWindowBytes || cfg.YamuxStreamWindowBytes != want.YamuxStreamWindowBytes {
+			t.Errorf("%d clients: windows = %d and %d, want %d and %d", sessions, cfg.YamuxStreamWindowBytes,
+				cfg.QUICStreamWindowBytes, want.YamuxStreamWindowBytes, want.QUICStreamWindowBytes)
+		}
+	}
+}
+
 func TestMemoryBudgetRefusesWhatCannotFit(t *testing.T) {
 	tests := []struct {
 		name   string
 		mutate func(*Server)
 		want   []string // empty: accepted
 	}{
-		{"many clients over TCP only need no QUIC memory", func(s *Server) {
-			s.TransportMemoryMB, s.MaxSessionsTotal = 256, 1000
-		}, nil},
-		{"many clients with QUIC on", func(s *Server) {
-			s.TransportMemoryMB, s.MaxSessionsTotal, s.DisableQUIC = 256, 1000, false
-		}, []string{"max_sessions_total=1000", "transport_memory_mb", "disable_quic"}},
 		{"many streams", func(s *Server) {
-			s.TransportMemoryMB, s.MaxStreamsTotal = 64, 1024
-		}, []string{"max_streams_total=1024", "transport_memory_mb"}},
-		{"window by hand leaves QUIC nothing", func(s *Server) {
-			s.TransportMemoryMB, s.YamuxStreamWindowBytes, s.DisableQUIC = 1024, 4<<20, false
-		}, []string{"max_sessions_total=64", "only 0 MiB"}},
+			s.TransportMemoryMB, s.MaxStreamsTotal = 128, 1024
+		}, []string{"max_streams_total=1024", "can take 512 MiB", "transport_memory_mb"}},
+		{"too large a window by hand", func(s *Server) {
+			s.TransportMemoryMB, s.YamuxStreamWindowBytes = 1024, 4<<20
+		}, []string{"max_streams_total=256", "4194304", YamuxWindowEnvVar}},
+		{"the largest window that fits by hand", func(s *Server) {
+			s.TransportMemoryMB, s.YamuxStreamWindowBytes, s.DisableQUIC = 2048, 4<<20, false
+		}, nil},
+		{"too small a budget", func(s *Server) {
+			s.TransportMemoryMB = 127
+		}, []string{"at least 128"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,8 +172,8 @@ func TestUpgradeStillStartsWithTheOldMaximums(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.QUICMemory.ConnectionWindow < tunnel.MinQUICConnectionWindow {
-		t.Errorf("QUIC connection window = %d", cfg.QUICMemory.ConnectionWindow)
+	if cfg.QUICStreamWindowBytes < MinYamuxStreamWindowBytes {
+		t.Errorf("QUIC stream window = %d", cfg.QUICStreamWindowBytes)
 	}
 }
 
@@ -167,10 +189,8 @@ func TestDefaultsStartOnASmallMachine(t *testing.T) {
 				t.Errorf("%d MiB, QUIC off %v: %v", mib, disableQUIC, err)
 				continue
 			}
-			held := cfg.YamuxStreamWindowBytes*int64(cfg.MaxStreamsTotal) +
-				cfg.QUICMemory.ConnectionWindow*int64(cfg.MaxSessionsTotal) + cfg.QUICMemory.SharedWindow
-			if mib >= 512 && held > (mib<<20)*2/7 {
-				t.Errorf("%d MiB, QUIC off %v: windows can hold %d MiB", mib, disableQUIC, held>>20)
+			if yamux, quic := heldAtWorst(cfg); mib >= 256 && max(yamux, quic) > mib<<20/2 {
+				t.Errorf("%d MiB, QUIC off %v: windows can take %d or %d MiB", mib, disableQUIC, yamux>>20, quic>>20)
 			}
 		}
 	}

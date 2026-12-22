@@ -377,7 +377,7 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `max_streams_per_session` | defaults to 128, which is also the maximum | Requests in flight at once for one client. Agents older than 0.0.9 get 64 |
 | `stream_wait_ms` | defaults to 2000; maximum 30000 | How long a request waits for a free slot before it gets a 503. `-1` turns waiting off |
 | `max_pre_auth_sessions` | defaults to 32 | Clients that may be logging in at once |
-| `transport_memory_mb` | defaults to a quarter of the machine's memory | Most data the edge may hold for visitors who read slowly. See [Capacity](#capacity) |
+| `transport_memory_mb` | defaults to half of the machine's memory; at least 128 | Most memory the edge may use for data that slow visitors haven't taken yet. See [Capacity](#capacity) |
 | `acme_email` | yes | Contact address registered with Let's Encrypt |
 | `acme_ca` | no | ACME directory URL. Blank = LE prod. `off` = self-signed (dev only) |
 | `dns_provider` | yes | One of: `cloudflare`, `stub` (more on the way) |
@@ -396,27 +396,24 @@ MB of memory. These limits are about concurrency and memory. None of them caps
 bandwidth.
 
 What uses memory is a visitor who reads slowly, because the edge holds what the
-app has already sent. `transport_memory_mb` bounds that. The edge sizes its
-receive windows so that every slot filled with a stalled visitor stays inside
-it, and at that point the whole process uses about twice that much. Idle clients
-cost very little, about 0.2 MB each.
+app has already sent. `transport_memory_mb` bounds that: the edge sizes its
+receive windows so that even a stalled visitor in every slot stays inside it.
+Idle clients cost very little, about 0.2 MB each.
 
-To serve more clients or requests, raise the totals. If the windows no longer
-fit in memory, the edge refuses to start and says which settings to change.
-Otherwise it shrinks the windows to fit, which slows a single large download from
-a client far away, because only one window of data can be on its way at a time.
-Measured over TCP, with 40 ms round trips:
+A window is how much of one response can be on its way at a time. Every request
+gets the same one, however many clients are connected. Allowing twice as many
+requests at once halves it, which slows a single large download from a client
+far away. Measured with `transport_memory_mb: 2048` and 40 ms round trips:
 
-| Window | One download |
-|---|---|
-| 4 MiB | 37 MB/s |
-| 2 MiB | 22 MB/s |
-| 1 MiB | 14 MB/s |
+| `max_streams_total` | One download over QUIC | Over TCP |
+|---|---|---|
+| 512 | 42 MB/s | 23 MB/s |
+| 1024 | 25 MB/s | 12 MB/s |
 
-The window is chosen for you, up to 4 MiB, and logged at startup as
-`yamux_stream_window_bytes`. Setting `BEAMD_YAMUX_STREAM_WINDOW_BYTES` overrides
-it. QUIC connections share their memory, so they start with large windows and
-get smaller ones only as more clients connect.
+If the windows no longer fit in memory, the edge refuses to start and says which
+settings to change. The sizes are logged at startup as `quic_stream_window_bytes`
+(up to 16 MiB) and `yamux_stream_window_bytes` (TCP, up to 4 MiB). Setting
+`BEAMD_YAMUX_STREAM_WINDOW_BYTES` overrides the TCP one.
 
 `scripts/perf-edge.sh` measures an edge on a virtual machine of the size you
 choose. [`docs/production-stream-capacity.md`](docs/production-stream-capacity.md)

@@ -52,10 +52,10 @@ type Server struct {
 	// gets a 503. -1 turns waiting off.
 	StreamWaitMs int `yaml:"stream_wait_ms"`
 
-	// TransportMemoryMB is the most data, in MiB, the edge may hold that clients
-	// have sent and visitors haven't taken yet. Stream and QUIC windows are sized
-	// to stay inside it. At that point the process uses about twice as much. Zero
-	// means a quarter of this machine's memory.
+	// TransportMemoryMB is the most memory, in MiB, the edge may use for data
+	// that clients have sent and visitors haven't taken yet. The TCP and QUIC
+	// stream windows are sized to stay inside it. Zero means half of this
+	// machine's memory.
 	TransportMemoryMB int `yaml:"transport_memory_mb"`
 
 	// MetricsToken gates the operator /metrics endpoint (which exposes every
@@ -84,8 +84,9 @@ type Server struct {
 	// up to 4 MiB that fits TransportMemoryMB.
 	YamuxStreamWindowBytes int64 `yaml:"-"`
 
-	// QUICMemory is derived by FinalizeRuntime from TransportMemoryMB.
-	QUICMemory tunnel.QUICMemory `yaml:"-"`
+	// QUICStreamWindowBytes is the same for a client on QUIC. FinalizeRuntime
+	// derives it from TransportMemoryMB. It is 0 when QUIC is off.
+	QUICStreamWindowBytes int64 `yaml:"-"`
 
 	// PreviewEmbed, when true, makes the edge strip iframe-blocking
 	// response headers (X-Frame-Options and the CSP frame-ancestors
@@ -129,12 +130,12 @@ const (
 
 	// fallbackTransportMemory is the budget when the machine's memory can't be
 	// read.
-	fallbackTransportMemory int64 = 512 << 20
-	minTransportMemoryMB          = 64
+	fallbackTransportMemory int64 = 1 << 30
+	minTransportMemoryMB          = 128
 
-	// What releases up to 0.0.11 let each transport hold on any machine.
-	legacyYamuxMemory int64 = 1 << 30
-	legacyQUICMemory  int64 = 512 << 20
+	// legacyYamuxWindows is what releases up to 0.0.11 let the TCP windows add
+	// up to on any machine.
+	legacyYamuxWindows int64 = 1 << 30
 )
 
 // AuthDiscovery is the response body of /.well-known/beam-auth.
@@ -379,9 +380,14 @@ func (s *Server) FinalizeRuntime() error {
 func workspaceShare(total int) int { return total - total/4 }
 
 // sizeWindows fits the receive windows into the transport memory budget. A
-// window is the data a client may send before the edge has passed it on, so
-// windows times streams is the most a crowd of slow visitors can make the edge
-// hold.
+// window is the data a client may send on one stream before the edge has passed
+// it on, so windows times streams is the most a crowd of slow visitors can make
+// the edge hold. A stream slot is held by one request, on TCP or on QUIC, so
+// each transport's windows may use the whole budget.
+//
+// A byte waiting in a full window costs more than a byte of memory. A load test
+// measured 1.8 over TCP, where yamux doubles a buffer to grow it, and 1.4 over
+// QUIC, which keeps the packets. They count as 2 and 1.5 here.
 //
 // When the budget is only a guess from the machine's memory, it steers the
 // windows but doesn't refuse a configuration earlier releases accepted.
@@ -390,51 +396,33 @@ func (s *Server) sizeWindows() error {
 	if err != nil {
 		return err
 	}
-	streams, sessions := int64(s.MaxStreamsTotal), int64(s.MaxSessionsTotal)
+	streams := int64(s.MaxStreamsTotal)
 
 	if s.YamuxStreamWindowBytes == 0 {
-		// With QUIC on, either transport may carry every stream, so split evenly.
-		share := budget
-		if !s.DisableQUIC {
-			share /= 2
-		}
-		s.YamuxStreamWindowBytes = min(DefaultYamuxStreamWindowBytes, max(MinYamuxStreamWindowBytes, share/streams))
+		s.YamuxStreamWindowBytes = min(DefaultYamuxStreamWindowBytes,
+			max(MinYamuxStreamWindowBytes, budget/2/streams))
 	}
 	if err := validateYamuxWindow(s.YamuxStreamWindowBytes); err != nil {
 		return err
 	}
-	yamux := s.YamuxStreamWindowBytes * streams
-	if yamux > budget && !(guessed && yamux <= legacyYamuxMemory) {
+	windows := s.YamuxStreamWindowBytes * streams
+	if held := windows * 2; held > budget && !(guessed && windows <= legacyYamuxWindows) {
 		return fmt.Errorf(
-			"max_streams_total=%d with a TCP window of %d bytes can hold %d MiB, over the %d MiB transport memory budget: lower max_streams_total or %s, or raise transport_memory_mb",
-			streams, s.YamuxStreamWindowBytes, mib(yamux), mib(budget), YamuxWindowEnvVar)
+			"max_streams_total=%d with a TCP window of %d bytes can take %d MiB, over the %d MiB transport memory budget: lower max_streams_total or %s, or raise transport_memory_mb",
+			streams, s.YamuxStreamWindowBytes, mib(held), mib(budget), YamuxWindowEnvVar)
 	}
 
-	if s.DisableQUIC {
-		s.QUICMemory = tunnel.QUICMemory{}
-		return nil
-	}
-	quic := budget - yamux
-	if guessed {
-		quic = max(quic, budget/2)
-	}
-	// Half is guaranteed, split evenly. The rest goes to whoever needs it.
-	window := min(tunnel.QUICInitialConnectionWindow, max(tunnel.MinQUICConnectionWindow, quic/2/sessions))
-	if held := window * sessions; held > quic && !(guessed && held <= legacyQUICMemory) {
-		return fmt.Errorf(
-			"max_sessions_total=%d with QUIC on needs %d MiB of transport memory, but only %d MiB is left for it: lower max_sessions_total, raise transport_memory_mb, or set disable_quic",
-			sessions, mib(held), mib(max(quic, 0)))
-	}
-	s.QUICMemory = tunnel.QUICMemory{
-		ConnectionWindow: window,
-		SharedWindow:     max(quic-window*sessions, 0),
+	// QUIC needs less memory than TCP for the same window, so it always fits.
+	s.QUICStreamWindowBytes = 0
+	if !s.DisableQUIC {
+		s.QUICStreamWindowBytes = min(tunnel.MaxQUICStreamWindow,
+			max(MinYamuxStreamWindowBytes, budget*2/3/streams))
 	}
 	return nil
 }
 
-// transportMemory resolves the budget in bytes: the configured value, else a
-// quarter of the machine's memory. The process needs about twice what it
-// buffers, so a quarter leaves the machine half its memory at worst.
+// transportMemory resolves the budget in bytes: the configured value, else half
+// of the machine's memory.
 func (s *Server) transportMemory() (budget int64, guessed bool, err error) {
 	if s.TransportMemoryMB != 0 {
 		if s.TransportMemoryMB < minTransportMemoryMB {
@@ -444,7 +432,7 @@ func (s *Server) transportMemory() (budget int64, guessed bool, err error) {
 		return int64(s.TransportMemoryMB) << 20, false, nil
 	}
 	if total := machineMemory(); total > 0 {
-		return max(total/4, minTransportMemoryMB<<20), true, nil
+		return max(total/2, minTransportMemoryMB<<20), true, nil
 	}
 	return fallbackTransportMemory, true, nil
 }

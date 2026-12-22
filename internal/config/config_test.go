@@ -271,7 +271,7 @@ func TestServerFinalizeRuntime_CapacityBounds(t *testing.T) {
 func TestServerFinalizeRuntime_WindowProductsAndIdempotence(t *testing.T) {
 	cfg := defaultServer()
 	cfg.ListenHTTPS = ":8443"
-	cfg.TransportMemoryMB = 1024
+	cfg.TransportMemoryMB = 2048
 	cfg.YamuxStreamWindowBytes = 8 << 20
 	cfg.MaxStreamsTotal = 128
 	if err := cfg.FinalizeRuntime(); err != nil {
@@ -290,8 +290,8 @@ func TestServerFinalizeRuntime_WindowProductsAndIdempotence(t *testing.T) {
 	if err == nil ||
 		!strings.Contains(err.Error(), YamuxWindowEnvVar) ||
 		!strings.Contains(err.Error(), "max_streams_total=129") ||
-		!strings.Contains(err.Error(), "1024 MiB transport memory budget") {
-		t.Fatalf("product error = %v, want both effective values and 1 GiB maximum", err)
+		!strings.Contains(err.Error(), "2048 MiB transport memory budget") {
+		t.Fatalf("product error = %v, want both effective values and the budget", err)
 	}
 
 	cfg = defaultServer()

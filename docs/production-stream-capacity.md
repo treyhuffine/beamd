@@ -110,7 +110,7 @@ Proposed on 2026-12-21, not live yet. The measurements behind them are in
 [Service]
 Environment=BEAMD_MAX_SESSIONS_TOTAL=200
 Environment=BEAMD_MAX_SESSIONS_PER_WORKSPACE=50
-Environment=BEAMD_MAX_STREAMS_TOTAL=512
+Environment=BEAMD_MAX_STREAMS_TOTAL=1024
 Environment=BEAMD_MAX_STREAMS_PER_WORKSPACE=256
 Environment=BEAMD_MAX_STREAMS_PER_SESSION=128
 Environment=BEAMD_MAX_PRE_AUTH_SESSIONS=128
@@ -138,8 +138,8 @@ clients reconnect.
 2. Install the new binary and restart. The `ready` log line shows the limits it
    runs with.
 3. Change the two files, run `systemctl daemon-reload` and restart. The `ready`
-   line should now show `max_sessions_total=200`, `max_streams_total=512` and
-   `yamux_stream_window_bytes=2097152`.
+   line should now show `max_sessions_total=200`, `max_streams_total=1024`,
+   `quic_stream_window_bytes=1398101` and `yamux_stream_window_bytes=1048576`.
 4. Watch `beam_transport_capacity_rejections_total`,
    `beam_transport_stream_waits_total` and
    `beam_credential_rechecks_total{result="unavailable"}`.
