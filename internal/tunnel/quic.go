@@ -337,10 +337,22 @@ func (s *QUICSession) watch() {
 	s.state.finish(closeInfoFromQUIC(context.Cause(s.raw.Context())))
 }
 
+// keepRemoteClose records the peer's close from an error that carries it.
+// quic-go fails a connection's streams a moment before the connection itself
+// reports why it closed, and a caller that closes the session because of such an
+// error would otherwise replace the peer's reason with its own.
+func (s *QUICSession) keepRemoteClose(err error) {
+	var closed *quic.ApplicationError
+	if errors.As(err, &closed) && closed.Remote {
+		s.state.claim(closeInfoFromQUIC(err))
+	}
+}
+
 func (s *QUICSession) normalizeSessionError(err error) error {
 	if err == nil {
 		return nil
 	}
+	s.keepRemoteClose(err)
 	if s.raw.Context().Err() != nil ||
 		errors.Is(err, net.ErrClosed) {
 		return fmt.Errorf("%w: %w", ErrSessionClosed, err)

@@ -87,7 +87,7 @@ func TestRefusedReconnectsSlowDown(t *testing.T) {
 		AccessRetry: 400 * time.Millisecond, OnAccessChange: seen.add,
 	})
 	refusing.Store(true)
-	fe.dropAll()
+	fe.dropAll(t)
 
 	if got := seen.wait(t, 1); got[0] != "invalid token" {
 		t.Fatalf("reported %q", got)
@@ -122,7 +122,7 @@ func TestUnavailableCheckIsNotAnAccessProblem(t *testing.T) {
 		AccessRetry: time.Hour, OnAccessChange: seen.add,
 	})
 	refusing.Store(true)
-	fe.dropAll()
+	fe.dropAll(t)
 	before := fe.connCount()
 	for deadline := time.Now().Add(5 * time.Second); fe.connCount() < before+5; time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -172,7 +172,20 @@ func newFakeEdgeWithHello(t *testing.T, refuse func(proto.Hello) *proto.Error) *
 	return fe
 }
 
-func (fe *fakeEdgeWithHello) dropAll() {
+// dropAll disconnects everyone. A client can be connected a moment before its
+// session is listed here, so it waits for one.
+func (fe *fakeEdgeWithHello) dropAll(t *testing.T) {
+	t.Helper()
+	listed := func() bool {
+		fe.mu.Lock()
+		defer fe.mu.Unlock()
+		return len(fe.sessions) > 0
+	}
+	for deadline := time.Now().Add(5 * time.Second); !listed(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("nobody connected")
+		}
+	}
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	for _, sess := range fe.sessions {

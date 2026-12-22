@@ -646,6 +646,40 @@ func TestQUICClosePreservesAlreadyTerminalRemoteEvent(t *testing.T) {
 	}
 }
 
+// Streams fail a moment before the connection says why it closed. Closing the
+// session over that error must not replace the peer's reason.
+func TestQUICKeepsRemoteCloseSeenOnAStream(t *testing.T) {
+	remote := &quic.ApplicationError{
+		Remote:       true,
+		ErrorCode:    quic.ApplicationErrorCode(CloseAuth),
+		ErrorMessage: "access ended",
+	}
+	raw := newFakeQUICSessionConn()
+	raw.acceptStream = func(context.Context) (quicBidiStream, error) { return nil, remote }
+	for name, fail := range map[string]func(*QUICSession) error{
+		"read": func(s *QUICSession) error {
+			_, err := newQUICStream(&fakeQUICStream{readErr: remote}, s).Read(make([]byte, 1))
+			return err
+		},
+		"accept": func(s *QUICSession) error {
+			_, err := s.AcceptStream(t.Context())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := &QUICSession{raw: raw, state: newSessionState()}
+			if err := fail(session); err == nil {
+				t.Fatal("no error")
+			}
+			_ = session.CloseWithError(CloseProtocol, "control stream ended")
+			info := session.CloseInfo()
+			if !info.Remote || info.Code != CloseAuth || info.Reason != "access ended" {
+				t.Errorf("CloseInfo = %+v, want the peer's close", info)
+			}
+		})
+	}
+}
+
 func TestQUICRepeatedConcurrentTerminalCalls(t *testing.T) {
 	t.Run("stream", func(t *testing.T) {
 		raw := newFakeQUICStream()

@@ -211,6 +211,7 @@ func (s *quicStream) normalizeIOError(err error) error {
 	if errors.As(err, &streamErr) {
 		return err
 	}
+	s.parent.keepRemoteClose(err)
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return err
