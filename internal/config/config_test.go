@@ -29,6 +29,9 @@ func writeFile(t *testing.T, dir, name, body string) string {
 }
 
 func TestLoadServer_Valid(t *testing.T) {
+	real := machineMemory
+	machineMemory = func() int64 { return 0 }
+	t.Cleanup(func() { machineMemory = real })
 	p := writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML)
 	cfg, err := LoadServer(p)
 	if err != nil {
@@ -48,7 +51,7 @@ func TestLoadServer_Valid(t *testing.T) {
 	}
 	if cfg.MaxStreamsPerSession != 128 || cfg.MaxStreamsTotal != 256 ||
 		cfg.MaxPreAuthSessions != 32 || cfg.MaxSessionsTotal != 64 ||
-		cfg.MaxStreamsPerWorkspace != 192 || cfg.MaxSessionsPerWorkspace != 48 ||
+		cfg.MaxStreamsPerWorkspace != 256 || cfg.MaxSessionsPerWorkspace != 64 ||
 		cfg.StreamWaitMs != 2000 {
 		t.Errorf("Part B defaults not applied: %+v", cfg)
 	}
@@ -172,6 +175,7 @@ func TestLoadServer_ExplicitFalseOverridesDefault(t *testing.T) {
 func TestLoadServer_PartBPresentEmptyEnvFails(t *testing.T) {
 	for _, name := range []string{
 		"BEAMD_LISTEN_QUIC",
+		"BEAMD_MAX_TUNNELS_PER_TOKEN",
 		"BEAMD_DISABLE_QUIC",
 		"BEAMD_MAX_STREAMS_PER_SESSION",
 		"BEAMD_MAX_STREAMS_TOTAL",
@@ -259,6 +263,8 @@ func TestServerFinalizeRuntime_CapacityBounds(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := defaultServer()
 			cfg.ListenHTTPS = ":8443"
+			cfg.MaxStreamsTotal = 256
+			cfg.MaxSessionsTotal = 64
 			tc.mutate(cfg)
 			err := cfg.FinalizeRuntime()
 			if err == nil || !strings.Contains(err.Error(), tc.field) {
@@ -306,6 +312,9 @@ func TestServerFinalizeRuntime_WindowProductsAndIdempotence(t *testing.T) {
 }
 
 func TestServerFinalizeRuntime_DirectLiteralGetsShippedDefaults(t *testing.T) {
+	real := machineMemory
+	machineMemory = func() int64 { return 0 }
+	t.Cleanup(func() { machineMemory = real })
 	cfg := &Server{ListenHTTPS: ":8443"}
 	if err := cfg.FinalizeRuntime(); err != nil {
 		t.Fatalf("FinalizeRuntime direct literal: %v", err)
@@ -339,17 +348,18 @@ func TestServerFinalizeRuntime_DirectLiteralGetsShippedDefaults(t *testing.T) {
 	}
 }
 
-func TestLoadServer_ExplicitZeroDoesNotRestoreDefault(t *testing.T) {
-	p := writeFile(t, t.TempDir(), "beamd.yaml",
-		validServerYAML+"max_streams_total: 0\n")
-	if _, err := LoadServer(p); err == nil || !strings.Contains(err.Error(), "max_streams_total") {
-		t.Fatalf("explicit zero error = %v, want max_streams_total validation failure", err)
-	}
-
+func TestLoadServer_ZeroTotalsAreAutomatic(t *testing.T) {
+	real := machineMemory
+	machineMemory = func() int64 { return 4 << 30 }
+	t.Cleanup(func() { machineMemory = real })
+	p := writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML+"max_streams_total: 0\nmax_sessions_total: 0\n")
 	t.Setenv("BEAMD_MAX_STREAMS_TOTAL", "0")
-	p = writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML)
-	if _, err := LoadServer(p); err == nil || !strings.Contains(err.Error(), "max_streams_total") {
-		t.Fatalf("environment zero error = %v, want max_streams_total validation failure", err)
+	cfg, err := LoadServer(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxStreamsTotal != 1024 || cfg.MaxSessionsTotal != 512 {
+		t.Fatalf("automatic totals = streams %d clients %d", cfg.MaxStreamsTotal, cfg.MaxSessionsTotal)
 	}
 }
 
@@ -448,5 +458,33 @@ func TestLoadServer_WarnsOnLooseInlineCreds(t *testing.T) {
 	// Creds via env only (no inline field) — the loose file has no secret.
 	if out := capture(t, 0o644, validServerYAML, "cf-secret-token"); strings.Contains(out, "dns_provider_creds") {
 		t.Errorf("env-provided creds should NOT warn on a loose file, log was: %q", out)
+	}
+}
+
+func TestLoadServer_TunnelQuota(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  int
+	}{{"", 0}, {"0", 0}, {"25", 25}, {"100", 100}} {
+		body := strings.ReplaceAll(validServerYAML, "max_tunnels_per_token: 25\n", "")
+		if tt.value != "" {
+			body += "max_tunnels_per_token: " + tt.value + "\n"
+		}
+		cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MaxTunnelsPerToken != tt.want {
+			t.Fatalf("%q = %d, want %d", tt.value, cfg.MaxTunnelsPerToken, tt.want)
+		}
+	}
+	negative := strings.ReplaceAll(validServerYAML, "max_tunnels_per_token: 25", "max_tunnels_per_token: -1")
+	if _, err := LoadServer(writeFile(t, t.TempDir(), "negative.yaml", negative)); err == nil || !strings.Contains(err.Error(), "zero (unlimited) or positive") {
+		t.Fatalf("negative tunnel quota = %v", err)
+	}
+	t.Setenv("BEAMD_MAX_TUNNELS_PER_TOKEN", "0")
+	cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML))
+	if err != nil || cfg.MaxTunnelsPerToken != 0 {
+		t.Fatalf("env zero = %+v, %v", cfg, err)
 	}
 }

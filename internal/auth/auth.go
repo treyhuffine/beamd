@@ -31,7 +31,8 @@ type Grant struct {
 	// Older control planes and self-hosted file stores leave it empty.
 	WorkspaceID string
 	// MaxTunnels is how many tunnels the scope may have open at once, or 0 when
-	// the store sets no limit and the edge's configured one applies.
+	// the store sets no limit. The configured limit applies, with a safe 25
+	// fallback for HTTP token stores and unlimited by default for file stores.
 	MaxTunnels int
 }
 

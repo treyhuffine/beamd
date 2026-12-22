@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dynamismlabs/beamd/internal/auth"
+	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/proto"
 	"github.com/dynamismlabs/beamd/internal/tunnel"
 )
@@ -74,10 +75,23 @@ func (e *Edge) setTunnelLimit(sess *Session, grant auth.Grant) {
 	limit := grant.MaxTunnels
 	if limit == 0 {
 		limit = e.cfg.MaxTunnelsPerToken
+		if limit == 0 && e.cfg.Hosted() {
+			limit = config.HostedFallbackMaxTunnels
+		}
 	}
 	if old := sess.tunnelLimit.Swap(int64(limit)); old != 0 && old != int64(limit) {
 		slog.Info("session: tunnel limit changed", "slug", sess.slug, "session_id", sess.id, "from", old, "to", limit)
 	}
+}
+
+func (e *Edge) capacityHint(setting string) string {
+	if e.cfg.Hosted() {
+		return e.dashboardHint()
+	}
+	if setting == "max_tunnels_per_token" {
+		return ". The server operator can set max_tunnels_per_token to 0 for unlimited tunnels"
+	}
+	return ". The server operator can raise " + setting + " if memory allows"
 }
 
 // endAccess tells the client why it is being disconnected, then disconnects it.

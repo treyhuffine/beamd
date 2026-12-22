@@ -50,6 +50,7 @@ func TestAvailableMemory(t *testing.T) {
 func finalize(t *testing.T, mutate func(*Server)) (*Server, error) {
 	t.Helper()
 	cfg := defaultServer()
+	cfg.MaxStreamsTotal = DefaultMaxStreamsTotal
 	cfg.ListenHTTPS = ":8443"
 	mutate(cfg)
 	return cfg, cfg.FinalizeRuntime()
@@ -191,6 +192,41 @@ func TestDefaultsStartOnASmallMachine(t *testing.T) {
 			}
 			if yamux, quic := heldAtWorst(cfg); mib >= 256 && max(yamux, quic) > mib<<20/2 {
 				t.Errorf("%d MiB, QUIC off %v: windows can take %d or %d MiB", mib, disableQUIC, yamux>>20, quic>>20)
+			}
+		}
+	}
+}
+
+func TestAutomaticCapacityAndWorkspaceDefaults(t *testing.T) {
+	real := machineMemory
+	t.Cleanup(func() { machineMemory = real })
+	for _, tt := range []struct{ memory, clients, streams int64 }{
+		{0, 64, 256}, {128, 16, 128}, {512, 64, 128},
+		{1024, 128, 256}, {4096, 512, 1024}, {65536, 4096, 8192},
+	} {
+		machineMemory = func() int64 { return tt.memory << 20 }
+		for _, hosted := range []bool{false, true} {
+			s := defaultServer()
+			s.ListenHTTPS = ":8443"
+			if hosted {
+				s.TokenStore = "https://control.test/verify-token"
+			}
+			if err := s.FinalizeRuntime(); err != nil {
+				t.Fatal(err)
+			}
+			if int64(s.MaxSessionsTotal) != tt.clients || int64(s.MaxStreamsTotal) != tt.streams {
+				t.Fatalf("%d MiB: clients=%d streams=%d, want %d and %d", tt.memory, s.MaxSessionsTotal, s.MaxStreamsTotal, tt.clients, tt.streams)
+			}
+			clients, streams := s.MaxSessionsTotal, s.MaxStreamsTotal
+			if hosted {
+				clients, streams = workspaceShare(clients), workspaceShare(streams)
+			}
+			if s.MaxSessionsPerWorkspace != clients || s.MaxStreamsPerWorkspace != streams {
+				t.Fatalf("hosted=%v workspace clients=%d streams=%d, want %d and %d", hosted, s.MaxSessionsPerWorkspace, s.MaxStreamsPerWorkspace, clients, streams)
+			}
+			before := *s
+			if err := s.FinalizeRuntime(); err != nil || !reflect.DeepEqual(*s, before) {
+				t.Fatalf("not idempotent: %v", err)
 			}
 		}
 	}

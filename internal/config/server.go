@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -39,8 +40,8 @@ type Server struct {
 	MaxTunnelsPerToken int    `yaml:"max_tunnels_per_token"`
 
 	// Transport admission limits. These are concurrency limits, not bandwidth
-	// limits. The per-workspace limits keep one slug from taking every slot;
-	// left at zero they are three quarters of the matching total.
+	// limits. Zero totals are sized from memory. Zero workspace limits use the
+	// whole total on self-hosted edges, three quarters with a remote token store.
 	MaxStreamsPerSession    int `yaml:"max_streams_per_session"`
 	MaxStreamsPerWorkspace  int `yaml:"max_streams_per_workspace"`
 	MaxStreamsTotal         int `yaml:"max_streams_total"`
@@ -112,7 +113,8 @@ type Server struct {
 }
 
 const (
-	DefaultMaxTunnelsPerToken   = 25
+	DefaultMaxTunnelsPerToken   = 0 // self-hosted: no tunnel quota
+	HostedFallbackMaxTunnels    = 25
 	DefaultMaxStreamsPerSession = 128
 	DefaultMaxStreamsTotal      = 256
 	DefaultMaxPreAuthSessions   = 32
@@ -196,9 +198,7 @@ func defaultServer() *Server {
 	return &Server{
 		DisableQUIC:          true,
 		MaxStreamsPerSession: DefaultMaxStreamsPerSession,
-		MaxStreamsTotal:      DefaultMaxStreamsTotal,
 		MaxPreAuthSessions:   DefaultMaxPreAuthSessions,
-		MaxSessionsTotal:     DefaultMaxSessionsTotal,
 		StreamWaitMs:         DefaultStreamWaitMs,
 	}
 }
@@ -227,10 +227,8 @@ func LoadServer(path string) (*Server, error) {
 	if err := applyServerEnvOverrides(cfg); err != nil {
 		return nil, fmt.Errorf("environment overrides for %q: %w", path, err)
 	}
-	// Because this value started with non-zero compiled defaults, a zero here
-	// can only have been explicitly supplied by YAML or an environment
-	// override. Reject it before FinalizeRuntime applies defaults for direct
-	// test literals.
+	// Per-client and pre-auth guards must stay positive. Zero totals and
+	// workspace capacities are automatic and are resolved by FinalizeRuntime.
 	if err := validateConfiguredPartBCapacities(cfg); err != nil {
 		return nil, fmt.Errorf("validate %q: %w", path, err)
 	}
@@ -256,8 +254,8 @@ func (s *Server) Validate() error {
 	if s.TokenStore == "" {
 		return fmt.Errorf("token_store is required")
 	}
-	if s.MaxTunnelsPerToken <= 0 {
-		s.MaxTunnelsPerToken = DefaultMaxTunnelsPerToken
+	if s.MaxTunnelsPerToken < 0 {
+		return fmt.Errorf("max_tunnels_per_token must be zero (unlimited) or positive")
 	}
 	if s.DataDir == "" {
 		s.DataDir = "/var/lib/beamd"
@@ -317,18 +315,29 @@ func (s *Server) FinalizeRuntime() error {
 	}
 	if s.MaxStreamsTotal == 0 {
 		s.MaxStreamsTotal = DefaultMaxStreamsTotal
+		if budget, _, err := s.transportMemory(); err != nil {
+			return err
+		} else if s.TransportMemoryMB > 0 || machineMemory() > 0 {
+			// Aim for a 1 MiB TCP window with 2x buffering overhead.
+			s.MaxStreamsTotal = int(min(int64(MaxStreamsTotal), max(int64(s.MaxStreamsPerSession), budget/(2<<20))))
+		}
 	}
 	if s.MaxPreAuthSessions == 0 {
 		s.MaxPreAuthSessions = DefaultMaxPreAuthSessions
 	}
 	if s.MaxSessionsTotal == 0 {
 		s.MaxSessionsTotal = DefaultMaxSessionsTotal
+		if memory := machineMemory(); memory > 0 {
+			// Reserve at most an eighth of RAM at 1 MiB per idle client.
+			// This is separate from the data-stream window budget.
+			s.MaxSessionsTotal = int(min(int64(MaxSessionsTotal), max(1, memory/(8<<20))))
+		}
 	}
 	if s.MaxStreamsPerWorkspace == 0 {
-		s.MaxStreamsPerWorkspace = workspaceShare(s.MaxStreamsTotal)
+		s.MaxStreamsPerWorkspace = s.workspaceCapacity(s.MaxStreamsTotal)
 	}
 	if s.MaxSessionsPerWorkspace == 0 {
-		s.MaxSessionsPerWorkspace = workspaceShare(s.MaxSessionsTotal)
+		s.MaxSessionsPerWorkspace = s.workspaceCapacity(s.MaxSessionsTotal)
 	}
 	if s.StreamWaitMs == 0 {
 		s.StreamWaitMs = DefaultStreamWaitMs
@@ -378,6 +387,19 @@ func (s *Server) FinalizeRuntime() error {
 // workspaceShare is the default per-workspace limit: most of the capacity, but
 // never all of it once there is enough to share.
 func workspaceShare(total int) int { return total - total/4 }
+
+// Hosted reports whether credentials come from a remote control plane. Login
+// discovery is optional, so it must not decide quota or fairness defaults.
+func (s *Server) Hosted() bool {
+	return strings.HasPrefix(s.TokenStore, "http://") || strings.HasPrefix(s.TokenStore, "https://")
+}
+
+func (s *Server) workspaceCapacity(total int) int {
+	if s.Hosted() {
+		return workspaceShare(total)
+	}
+	return total
+}
 
 // sizeWindows fits the receive windows into the transport memory budget. A
 // window is the data a client may send on one stream before the edge has passed
@@ -443,12 +465,8 @@ func validateConfiguredPartBCapacities(s *Server) error {
 	switch {
 	case s.MaxStreamsPerSession == 0:
 		return fmt.Errorf("max_streams_per_session must not be zero")
-	case s.MaxStreamsTotal == 0:
-		return fmt.Errorf("max_streams_total must not be zero")
 	case s.MaxPreAuthSessions == 0:
 		return fmt.Errorf("max_pre_auth_sessions must not be zero")
-	case s.MaxSessionsTotal == 0:
-		return fmt.Errorf("max_sessions_total must not be zero")
 	default:
 		return nil
 	}
@@ -553,6 +571,7 @@ func applyServerEnvOverrides(s *Server) error {
 		name string
 		dst  *int
 	}{
+		{"BEAMD_MAX_TUNNELS_PER_TOKEN", &s.MaxTunnelsPerToken},
 		{"BEAMD_MAX_STREAMS_PER_SESSION", &s.MaxStreamsPerSession},
 		{"BEAMD_MAX_STREAMS_PER_WORKSPACE", &s.MaxStreamsPerWorkspace},
 		{"BEAMD_MAX_STREAMS_TOTAL", &s.MaxStreamsTotal},

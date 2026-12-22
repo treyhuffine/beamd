@@ -124,9 +124,13 @@ worktree's API + web as `proj-ab12-api` and `proj-ab12-web`.
 
 Each workspace may have a limited number of tunnels open at once, counted
 across all its clients. A hosted plan sets the number. A self-hosted edge uses
-`max_tunnels_per_token` (default 25). If you expose many short-lived previews,
-`close` the ones you no longer need so you don't hit the cap. Past it, `open`
-fails with an error that starts with `over_limit` and names the limit.
+`max_tunnels_per_token` (default 0, unlimited). A positive value sets an
+operator-chosen cap; remove an old explicit 25 or set it to 0 to lift it.
+If a cap is configured, `close` previews you no longer need. Past it, `open`
+fails with an error that starts with `over_limit` and names the limit. Self-hosted errors also say:
+`The server operator can set max_tunnels_per_token to 0 for unlimited tunnels`.
+Connected clients and active requests still have resource guards; each `run` or
+foreground `open` uses a connection, while detached tunnels share the agent.
 
 ## 8. When access ends
 

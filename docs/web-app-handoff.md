@@ -92,7 +92,11 @@ query on a hashed token column).
 Send `workspace_id` next to `max_tunnels` for every key and session scope.
 Use the same stable ID across a workspace's slugs, including rename aliases.
 Both fields are optional. The edge falls back to counting by slug when the ID
-is missing and to its configured limit (default 25) when the limit is missing.
+is missing. A missing tunnel limit uses a positive configured cap, otherwise
+25 for HTTP token stores. Self-hosted file stores default to 0 (unlimited).
+Do not omit `max_tunnels` for Free; continue sending 25. See
+[connected-client capacity](connected-client-capacity.md) for the proposed
+connection grant and website wording after release.
 
 The edge authorizes the *requested* scope (the CLI sends it) against the set; a
 scope the session can't act in is rejected at connect. It asks again about once
