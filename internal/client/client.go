@@ -1115,20 +1115,22 @@ func (c *Client) manage() {
 }
 
 // accessEndedReason returns the edge's explanation if it closed s because the
-// credential stopped being good, or "". The explanation is on the control
-// stream, but over QUIC the close can arrive without it and carries a copy.
+// credential stopped being good, or "". Over QUIC the close itself says so. Over
+// TCP a close carries no reason, so it takes the message on the control stream,
+// which may still be on its way through readControl.
 func accessEndedReason(s *session) string {
+	if info := s.transport.CloseInfo(); info.Remote && info.CodeValid {
+		if info.Code == tunnel.CloseAuth {
+			return info.Reason
+		}
+		return ""
+	}
 	select {
 	case <-s.controlDone:
-		if s.accessEnded != "" {
-			return s.accessEnded
-		}
+		return s.accessEnded
 	case <-time.After(controlDrainTimeout):
+		return ""
 	}
-	if info := s.transport.CloseInfo(); info.Remote && info.CodeValid && info.Code == tunnel.CloseAuth {
-		return info.Reason
-	}
-	return ""
 }
 
 // replayLoop re-registers the intended state after a reconnect, retrying
