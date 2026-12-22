@@ -326,8 +326,8 @@ scope set):
   "kind":   "session",
   "user":   "trey@example.com",
   "scopes": [
-    {"slug": "trey", "role": "owner", "max_tunnels": 25},
-    {"slug": "acme", "role": "member", "max_tunnels": 1000}
+    {"slug": "trey", "role": "owner", "workspace_id": "org_1", "max_tunnels": 25},
+    {"slug": "acme", "role": "member", "workspace_id": "org_2", "max_tunnels": 1000}
   ]
 }
 ```
@@ -340,7 +340,7 @@ connect (the user was removed, or never a member).
 
 ```
 200 OK
-{"kind": "key", "slug": "acme", "max_tunnels": 1000}
+{"kind": "key", "slug": "acme", "workspace_id": "org_2", "max_tunnels": 1000}
 ```
 
 A bare `{"slug": "acme"}` with no `kind` is still accepted and treated as a
@@ -352,6 +352,12 @@ workspace may have open at once. The control plane decides the number and the
 edge enforces it, counting every client the workspace has connected. Without it
 the edge uses its own `max_tunnels_per_token` (default 25). For a plan sold as
 unlimited, send a high safety limit.
+
+**`workspace_id`** is an optional stable identifier. Send the same value for
+the workspace's API keys, login scopes and retained aliases. The edge groups
+tunnels, clients and concurrent requests by this ID for the life of the
+connection. Without it, each slug has its own limits. The selected slug still
+determines access and routing.
 
 **Response (unknown or revoked credential, or a paused workspace):**
 
@@ -377,10 +383,10 @@ tunnels that are already open (see [Live tunnels](#live-tunnels) below).
 401 / 404 / 5xx / a timeout / a body that isn't one of the shapes above
 ```
 
-None of these says anything about the credential, so Beamd doesn't cache them.
-A **new** connection is refused with `auth_unavailable` and the client keeps
-retrying. Tunnels that are **already open stay up**, for as long as the outage
-lasts.
+An unavailable check refuses a **new** connection with `auth_unavailable`.
+On connect, the edge remembers 401 and 404 responses for five seconds.
+Live checks bypass the cache. A malformed scope list or a failed check
+leaves existing tunnels and the last confirmed limits in place.
 
 **Shared secret.** Set `BEAMD_AUTH_VERIFY_SECRET=<long random>` on
 beamd and the same value on your web app. Reject calls without
@@ -401,9 +407,10 @@ per connected client per minute.
 | No answer | Keeps the tunnels and asks again next minute |
 
 So revoking a key, pausing a workspace or removing a member ends its live
-tunnels in about 30 seconds on average and about 70 seconds at most. A key whose
-workspace was renamed stays connected under its old address until the client
-reconnects.
+tunnels in about 30 seconds on average when the web app is healthy. A key whose
+workspace was renamed stays connected under its old address. Restart the
+client with the new slug after a rename. Automatic reconnects require the
+same slug that the client received at startup.
 
 The client prints that access ended, names the workspace, and points to the
 dashboard. It then checks back at most every five minutes instead of retrying in

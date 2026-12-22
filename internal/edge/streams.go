@@ -35,7 +35,7 @@ type streamGate struct {
 type slotCount struct{ active, waiting int }
 
 type workspaceStreams struct {
-	slug string
+	key string
 	slotCount
 	line []*streamWaiter // oldest first
 }
@@ -60,10 +60,10 @@ func newStreamGate(maxTotal, maxWorkspace int, wait time.Duration, m *metrics) *
 // returns tunnel.ErrCapacity when there is no room to run or to wait.
 func (g *streamGate) acquire(ctx context.Context, sess *Session, shutdown <-chan struct{}) error {
 	g.mu.Lock()
-	ws := g.workspaces[sess.slug]
+	ws := g.workspaces[sess.workspaceKey]
 	if ws == nil {
-		ws = &workspaceStreams{slug: sess.slug}
-		g.workspaces[sess.slug] = ws
+		ws = &workspaceStreams{key: sess.workspaceKey}
+		g.workspaces[sess.workspaceKey] = ws
 	}
 	// release always hands a freed slot to someone who can use it, so if there
 	// is room now, nobody in line could have taken it.
@@ -121,7 +121,7 @@ func (g *streamGate) acquire(ctx context.Context, sess *Session, shutdown <-chan
 func (g *streamGate) release(sess *Session) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.releaseLocked(g.workspaces[sess.slug], sess)
+	g.releaseLocked(g.workspaces[sess.workspaceKey], sess)
 }
 
 // fullLocked names the first limit with no room left for what count measures,
@@ -203,7 +203,7 @@ func (g *streamGate) leaveLocked(ws *workspaceStreams, w *streamWaiter) {
 
 func (g *streamGate) forgetLocked(ws *workspaceStreams) {
 	if ws.slotCount == (slotCount{}) {
-		delete(g.workspaces, ws.slug)
+		delete(g.workspaces, ws.key)
 	}
 }
 

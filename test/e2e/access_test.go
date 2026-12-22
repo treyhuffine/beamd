@@ -191,6 +191,7 @@ func TestAccess_WebOutageKeepsTunnelsUp(t *testing.T) {
 		{"404 wrong URL", http.StatusNotFound, "not found"},
 		{"200 with a web page", http.StatusOK, "<html>maintenance</html>"},
 		{"200 with nothing to go on", http.StatusOK, `{}`},
+		{"200 with a broken scope list", http.StatusOK, `{"kind":"session","scopes":[{}]}`},
 	}
 	for _, tt := range outages {
 		t.Run(tt.name, func(t *testing.T) {
@@ -427,5 +428,58 @@ func TestCapacity_WorkspaceClientLimit(t *testing.T) {
 	want = "over_limit — the edge has no room for another client right now. Try again in a minute"
 	if err := connect("T2"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("client over the edge's total = %v, want %q", err, want)
+	}
+}
+
+// During a rename, the web app still lists the old slug for a login. The key
+// names the new slug. Clients using either name share the workspace's limits.
+func TestAccess_RenameSharesWorkspaceLimits(t *testing.T) {
+	const login = `{"kind":"session","scopes":[
+		{"slug":"me","workspace_id":"personal","max_tunnels":1},
+		{"slug":"acmeinc","workspace_id":"team","max_tunnels":1},
+		{"slug":"acme","workspace_id":"team","max_tunnels":1}
+	]}`
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Token string }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.Token == "KEY" {
+			fmt.Fprint(w, `{"kind":"key","slug":"acmeinc","workspace_id":"team","max_tunnels":1}`)
+			return
+		}
+		fmt.Fprint(w, login)
+	}))
+	t.Cleanup(app.Close)
+	store := auth.NewHTTPStore(app.URL, "secret")
+	_, addr := startEdgeStore(t, store, testRecheck, func(cfg *config.Server) {
+		cfg.MaxSessionsPerWorkspace = 2
+	})
+
+	old, _ := connectHosted(t, addr, "acme", time.Hour)
+	port := startDummyApp(t, "web")
+	if _, err := old.Register("one", port); err != nil {
+		t.Fatal(err)
+	}
+
+	key := connectClient(t, addr, "KEY")
+	if _, err := key.Register("two", port); err == nil || !strings.Contains(err.Error(), "over_limit") {
+		t.Errorf("second tunnel via the primary slug = %v, want over_limit", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	extra, err := client.Connect(ctx, addr, "TOKEN", forceE2EClientTransport(t, client.Options{
+		Scope: "acmeinc", InsecureSkipVerify: true,
+	}))
+	if err == nil {
+		_ = extra.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "over_limit") {
+		t.Errorf("third client via the primary slug = %v, want over_limit", err)
+	}
+	personal, _ := connectHosted(t, addr, "me", time.Hour)
+	if _, err := personal.Register("mine", port); err != nil {
+		t.Fatalf("unrelated workspace lost its slot: %v", err)
 	}
 }

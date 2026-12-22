@@ -282,11 +282,12 @@ type VerifyTokenRequest struct {
 
 // VerifyTokenResponse defines model for VerifyTokenResponse.
 type VerifyTokenResponse struct {
-	Kind       *VerifyTokenResponseKind `json:"kind,omitempty"`
-	MaxTunnels *int                     `json:"max_tunnels,omitempty"`
-	Scopes     *[]VerifyTokenScope      `json:"scopes,omitempty"`
-	Slug       *string                  `json:"slug,omitempty"`
-	User       *string                  `json:"user,omitempty"`
+	Kind        *VerifyTokenResponseKind `json:"kind,omitempty"`
+	MaxTunnels  *int                     `json:"max_tunnels,omitempty"`
+	Scopes      *[]VerifyTokenScope      `json:"scopes,omitempty"`
+	Slug        *string                  `json:"slug,omitempty"`
+	User        *string                  `json:"user,omitempty"`
+	WorkspaceId *string                  `json:"workspace_id,omitempty"`
 }
 
 // VerifyTokenResponseKind defines model for VerifyTokenResponse.Kind.
@@ -294,9 +295,10 @@ type VerifyTokenResponseKind string
 
 // VerifyTokenScope defines model for VerifyTokenScope.
 type VerifyTokenScope struct {
-	MaxTunnels *int    `json:"max_tunnels,omitempty"`
-	Role       *string `json:"role,omitempty"`
-	Slug       string  `json:"slug"`
+	MaxTunnels  *int    `json:"max_tunnels,omitempty"`
+	Role        *string `json:"role,omitempty"`
+	Slug        string  `json:"slug"`
+	WorkspaceId *string `json:"workspace_id,omitempty"`
 }
 
 // Workspace defines model for Workspace.

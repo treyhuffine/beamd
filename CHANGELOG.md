@@ -10,7 +10,9 @@ All notable changes to beamd are documented here. The format is based on
 - **Tunnel limits per workspace, from the control plane.** A hosted web app can
   send `max_tunnels` with each workspace in its `verify-token` answer, and the
   edge enforces it across all of that workspace's clients. Without it the edge
-  uses `max_tunnels_per_token` (default 25), as before.
+  uses `max_tunnels_per_token` (default 25), as before. An optional
+  `workspace_id` keeps tunnels, clients and requests on one shared limit
+  per resource across workspace renames and aliases.
 - **Live credential checks.** The edge asks the control plane about every
   connected client again about once a minute. Revoking a key, pausing a
   workspace or removing a member now ends tunnels that are already open. A new

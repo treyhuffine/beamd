@@ -16,6 +16,7 @@ func gateSession(slug string, streamCapacity int) *Session {
 	return &Session{
 		transport:      &admissionSession{done: make(chan struct{})},
 		slug:           slug,
+		workspaceKey:   slug,
 		streamCapacity: streamCapacity,
 	}
 }
@@ -317,4 +318,20 @@ func TestStreamGateStaysConsistentUnderChurn(t *testing.T) {
 	}
 	wg.Wait()
 	checkGateEmpty(t, g, sessions...)
+}
+
+func TestStreamGateSharesCapacityAcrossAliases(t *testing.T) {
+	g := newStreamGate(3, 1, 0, newMetrics())
+	old, current, other := gateSession("acme", 2), gateSession("acmeinc", 2), gateSession("other", 2)
+	old.workspaceKey, current.workspaceKey = "id:team", "id:team"
+	mustAcquire(t, g, old, 1)
+	if err := g.acquire(t.Context(), current, nil); !errors.Is(err, tunnel.ErrCapacity) {
+		t.Fatalf("primary slug while alias is busy = %v, want ErrCapacity", err)
+	}
+	mustAcquire(t, g, other, 1)
+	g.release(old)
+	mustAcquire(t, g, current, 1)
+	g.release(current)
+	g.release(other)
+	checkGateEmpty(t, g, old, current, other)
 }

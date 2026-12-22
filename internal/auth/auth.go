@@ -27,6 +27,9 @@ var ErrUnavailable = errors.New("credential check unavailable")
 type Grant struct {
 	// Slug is the scope tunnels register under.
 	Slug string
+	// WorkspaceID stays the same across renames and retained slug aliases.
+	// Older control planes and self-hosted file stores leave it empty.
+	WorkspaceID string
 	// MaxTunnels is how many tunnels the scope may have open at once, or 0 when
 	// the store sets no limit and the edge's configured one applies.
 	MaxTunnels int

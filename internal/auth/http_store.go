@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -44,7 +45,8 @@ const (
 //	200 OK  {"slug":""} / {"scopes":[]}                           → definite reject
 //	anything else                                                 → no answer
 //
-// max_tunnels is optional: how many tunnels the scope may have open at once.
+// max_tunnels and workspace_id are optional. They specify the tunnel limit
+// and the workspace shared by all aliases, for both keys and session scopes.
 //
 // For a session the requested scope is authorized against the set; an empty
 // request resolves to the first scope (the default/personal one).
@@ -185,17 +187,19 @@ func (s *HTTPStore) evictLocked() {
 // (see conformance_test.go); `user` and `role` are modelled for completeness.
 // Slug and Scopes are pointers because only an explicitly empty one rejects.
 type verifyTokenResponse struct {
-	Kind       string              `json:"kind"`
-	Slug       *string             `json:"slug"`
-	MaxTunnels int                 `json:"max_tunnels,omitempty"`
-	User       string              `json:"user,omitempty"`
-	Scopes     *[]verifyTokenScope `json:"scopes"`
+	Kind        string              `json:"kind"`
+	Slug        *string             `json:"slug"`
+	WorkspaceID string              `json:"workspace_id,omitempty"`
+	MaxTunnels  int                 `json:"max_tunnels,omitempty"`
+	User        string              `json:"user,omitempty"`
+	Scopes      *[]verifyTokenScope `json:"scopes"`
 }
 
 type verifyTokenScope struct {
-	Slug       string `json:"slug"`
-	Role       string `json:"role"`
-	MaxTunnels int    `json:"max_tunnels,omitempty"`
+	Slug        string `json:"slug"`
+	Role        string `json:"role"`
+	WorkspaceID string `json:"workspace_id,omitempty"`
+	MaxTunnels  int    `json:"max_tunnels,omitempty"`
 }
 
 // fetch asks the endpoint about a token. cacheable is false when the endpoint
@@ -239,16 +243,38 @@ func (s *HTTPStore) fetch(ctx context.Context, token string) (res httpStoreResul
 	}
 
 	var out verifyTokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	decoder := json.NewDecoder(resp.Body)
+	if err := decoder.Decode(&out); err != nil {
 		return unavailable("decode: %w", err), false
 	}
+	if decoder.Decode(&struct{}{}) != io.EOF {
+		return unavailable("unexpected data after verification response"), false
+	}
 
-	// A user session carries a scope set (explicit kind, or scopes and no slug).
-	if out.Scopes != nil && (out.Kind == "session" || len(*out.Scopes) > 0 || out.Slug == nil) {
+	// A broken scope list cannot tell us that a live client's scope is gone.
+	// Keep accepting the original untagged slug and scope responses.
+	switch out.Kind {
+	case "session":
+		if out.Scopes == nil {
+			return unavailable("session missing scopes"), false
+		}
+	case "key":
+		if out.Slug == nil || out.Scopes != nil {
+			return unavailable("invalid key response"), false
+		}
+	case "":
+	default:
+		return unavailable("unknown credential kind"), false
+	}
+	if out.Scopes != nil {
+		if out.Slug != nil && *out.Slug != "" {
+			return unavailable("conflicting slug and scopes"), false
+		}
 		for _, scope := range *out.Scopes {
-			if scope.Slug != "" {
-				res.grants = append(res.grants, newGrant(scope.Slug, scope.MaxTunnels))
+			if scope.Slug == "" {
+				return unavailable("scope missing slug"), false
 			}
+			res.grants = append(res.grants, newGrant(scope.Slug, scope.WorkspaceID, scope.MaxTunnels))
 		}
 		if len(res.grants) == 0 {
 			res.err = ErrRejected
@@ -263,11 +289,11 @@ func (s *HTTPStore) fetch(ctx context.Context, token string) (res httpStoreResul
 	case *out.Slug == "":
 		return httpStoreResult{err: ErrRejected}, true
 	default:
-		return httpStoreResult{grants: []Grant{newGrant(*out.Slug, out.MaxTunnels)}, key: true}, true
+		return httpStoreResult{grants: []Grant{newGrant(*out.Slug, out.WorkspaceID, out.MaxTunnels)}, key: true}, true
 	}
 }
 
 // newGrant treats a limit that isn't positive as absent, per the contract.
-func newGrant(slug string, maxTunnels int) Grant {
-	return Grant{Slug: slug, MaxTunnels: max(maxTunnels, 0)}
+func newGrant(slug, workspaceID string, maxTunnels int) Grant {
+	return Grant{Slug: slug, WorkspaceID: workspaceID, MaxTunnels: max(maxTunnels, 0)}
 }

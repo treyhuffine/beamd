@@ -189,18 +189,16 @@ func TestHTTPStore_BareSlugIsSingleScope(t *testing.T) {
 // The cache is keyed by attacker-supplied tokens pre-auth, so it must stay
 // bounded no matter how many distinct tokens get sprayed at the edge.
 func TestHTTPStore_CacheStaysBounded(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "not found", http.StatusNotFound)
-	}))
-	defer srv.Close()
-
-	s := NewHTTPStore(srv.URL, "")
+	// A real negative answer lets the HTTP client reuse the connection.
+	s, _ := answering(t, http.StatusOK, `{"slug":""}`)
 	// Long TTLs so nothing expires during the test — forcing the hard-cap
 	// eviction path, not just the expired sweep.
 	s.SetTTLs(time.Hour, time.Hour)
 
 	for i := 0; i < httpStoreCacheMax*2; i++ {
-		s.Resolve(t.Context(), fmt.Sprintf("sprayed-token-%d", i), "")
+		if _, err := s.Resolve(t.Context(), fmt.Sprintf("sprayed-token-%d", i), ""); !errors.Is(err, ErrRejected) {
+			t.Fatalf("lookup %d = %v, want ErrRejected", i, err)
+		}
 	}
 
 	s.mu.Lock()
@@ -289,6 +287,13 @@ func TestHTTPStore_TellsRejectionsFromOutages(t *testing.T) {
 		{"cut-off body", 200, `{"slug":"`, ErrUnavailable},
 		{"web page", 200, `<html></html>`, ErrUnavailable},
 		{"empty object", 200, `{}`, ErrUnavailable},
+		{"broken scope", 200, `{"kind":"session","scopes":[{}]}`, ErrUnavailable},
+		{"partial scope set", 200, `{"scopes":[{"slug":"other"},null]}`, ErrUnavailable},
+		{"session missing scopes", 200, `{"kind":"session","slug":""}`, ErrUnavailable},
+		{"invalid key", 200, `{"kind":"key","scopes":[]}`, ErrUnavailable},
+		{"unknown kind", 200, `{"kind":"error","slug":""}`, ErrUnavailable},
+		{"conflicting workspace", 200, `{"slug":"acme","scopes":[{"slug":"other"}]}`, ErrUnavailable},
+		{"trailing junk", 200, `{"slug":""}error`, ErrUnavailable},
 		{"null slug", 200, `{"slug":null}`, ErrUnavailable},
 		{"error object", 200, `{"error":"database is down"}`, ErrUnavailable},
 	}

@@ -125,6 +125,11 @@ window still set, the edge refuses to start with these limits.
 
 ### Rolling out
 
+Deploy the web change first. Check that `verify-token` returns `max_tunnels`
+and `workspace_id` for both API keys and login scopes. A workspace and its
+retained aliases must have the same ID. The edge picks its accounting key
+when the client connects, so a mixed rollout can split the workspace's limits.
+
 The new binary also starts with today's settings, so upgrade in two steps and
 check each one. Every restart drops the tunnels for a second or two while the
 clients reconnect.

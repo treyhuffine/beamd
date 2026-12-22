@@ -277,6 +277,7 @@ func newAdmissionEdge(session *admissionSession, streamCapacity, globalCapacity 
 		transport:      session,
 		kind:           session.Kind(),
 		slug:           "slug",
+		workspaceKey:   "slug",
 		streamCapacity: streamCapacity,
 	}
 	e.routes["app.test"] = &Route{session: sess, name: "app"}
@@ -638,6 +639,7 @@ func TestAuthenticatedCapacityHeldUntilSessionDone(t *testing.T) {
 		transport:      transport,
 		kind:           tunnel.KindQUIC,
 		slug:           "slug",
+		workspaceKey:   "slug",
 		id:             "session",
 		streamCapacity: 1,
 	}

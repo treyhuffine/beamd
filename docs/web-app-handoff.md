@@ -89,8 +89,10 @@ query on a hashed token column).
 - **API key** → `{"kind":"key","slug":"acme","max_tunnels":25}` (a bare `{"slug":"acme"}` is also accepted)
 - **reject** (unknown/revoked/paused) → `200` with `{"slug":""}` or empty `scopes`
 
-`max_tunnels` is optional: how many tunnels that workspace may have open at once.
-Without it the edge uses its own default (25).
+Send `workspace_id` next to `max_tunnels` for every key and session scope.
+Use the same stable ID across a workspace's slugs, including rename aliases.
+Both fields are optional. The edge falls back to counting by slug when the ID
+is missing and to its configured limit (default 25) when the limit is missing.
 
 The edge authorizes the *requested* scope (the CLI sends it) against the set; a
 scope the session can't act in is rejected at connect. It asks again about once

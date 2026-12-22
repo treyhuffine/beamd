@@ -101,7 +101,7 @@ type Edge struct {
 	tlsHandshakeSlots chan struct{}
 	preAuthSlots      chan struct{}
 	authSlots         chan struct{}
-	workspaceSessions map[string]int // authenticated sessions by slug, under lifecycleMu
+	workspaceSessions map[string]int // authenticated sessions by workspace, under lifecycleMu
 	streams           *streamGate
 
 	// traffic is the self-hosted bandwidth recorder (in-memory + persisted),
@@ -137,13 +137,14 @@ type Edge struct {
 }
 
 type Session struct {
-	transport tunnel.Session
-	kind      tunnel.Kind
-	slug      string
-	control   tunnel.Stream
-	id        string
-	remote    string
-	handshake time.Duration
+	transport    tunnel.Session
+	kind         tunnel.Kind
+	slug         string
+	workspaceKey string // shared capacity across all slugs, fixed for the session
+	control      tunnel.Stream
+	id           string
+	remote       string
+	handshake    time.Duration
 
 	streamCapacity int
 	streams        slotCount // owned by streamGate
@@ -968,21 +969,21 @@ var (
 	errWorkspaceFull = errors.New("workspace session capacity reached")
 )
 
-// acquireAuthenticated takes a session slot for a client in workspace slug.
+// acquireAuthenticated takes a session slot for a client in a workspace.
 // Release it with releaseAuthenticated.
-func (e *Edge) acquireAuthenticated(slug string) error {
+func (e *Edge) acquireAuthenticated(key string) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if e.shuttingDown {
 		return errShuttingDown
 	}
-	if e.workspaceSessions[slug] >= e.cfg.MaxSessionsPerWorkspace {
+	if e.workspaceSessions[key] >= e.cfg.MaxSessionsPerWorkspace {
 		e.metrics.recordCapacityRejection("workspace_session")
 		return errWorkspaceFull
 	}
 	select {
 	case e.authSlots <- struct{}{}:
-		e.workspaceSessions[slug]++
+		e.workspaceSessions[key]++
 		return nil
 	default:
 		e.metrics.recordCapacityRejection("authenticated_session")
@@ -990,14 +991,14 @@ func (e *Edge) acquireAuthenticated(slug string) error {
 	}
 }
 
-func (e *Edge) releaseAuthenticated(slug string) {
+func (e *Edge) releaseAuthenticated(key string) {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	<-e.authSlots
-	if e.workspaceSessions[slug] > 1 {
-		e.workspaceSessions[slug]--
+	if e.workspaceSessions[key] > 1 {
+		e.workspaceSessions[key]--
 	} else {
-		delete(e.workspaceSessions, slug)
+		delete(e.workspaceSessions, key)
 	}
 }
 
@@ -1087,7 +1088,14 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		return
 	}
 	slug := grant.Slug
-	switch err := e.acquireAuthenticated(slug); {
+	// Keep the requested slug for routing, display and access rechecks. Only
+	// capacity uses the stable ID. The prefix keeps IDs distinct from legacy
+	// slugs, which cannot contain a colon.
+	workspaceKey := slug
+	if grant.WorkspaceID != "" {
+		workspaceKey = "id:" + grant.WorkspaceID
+	}
+	switch err := e.acquireAuthenticated(workspaceKey); {
 	case err == nil:
 	case errors.Is(err, errWorkspaceFull):
 		reject(proto.CodeOverLimit, fmt.Sprintf(
@@ -1107,7 +1115,7 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		Type: proto.TypeHelloOK, Slug: slug,
 		BaseDomain: e.cfg.BaseDomain, Shape: string(e.cfg.Shape()), ProtoVersion: proto.ProtoVersion,
 	}); err != nil {
-		e.releaseAuthenticated(slug)
+		e.releaseAuthenticated(workspaceKey)
 		e.metrics.recordHandshakeError(transport.Kind(), "other")
 		_ = transport.CloseWithError(tunnel.CloseProtocol, "write hello_ok failed")
 		return
@@ -1117,6 +1125,7 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		transport:      transport,
 		kind:           transport.Kind(),
 		slug:           slug,
+		workspaceKey:   workspaceKey,
 		control:        control,
 		id:             reqlog.NewID(),
 		remote:         transport.RemoteAddr().String(),
@@ -1129,7 +1138,7 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 	}
 	e.setTunnelLimit(sess, grant)
 	if !e.promoteAuthenticated(transport, sess) {
-		e.releaseAuthenticated(slug)
+		e.releaseAuthenticated(workspaceKey)
 		_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
 		return
 	}
@@ -1368,37 +1377,13 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 		}
 	}
 
-	// Reclaim each distinct dead tunnel we're displacing BEFORE the cap check and
-	// the overwrite: drop ALL of its remaining routes and clear its session
-	// bookkeeping now. This does two things: (1) the per-token cap below counts
-	// only genuinely-live tunnels, so a reconnect racing the dead session's
-	// dropSession isn't spuriously rejected with `over_limit`; (2) the dead
-	// session's pending dropSession finds nothing of its own to decrement, so it
-	// can't double-decrement activeTunnels for a tunnel we've already taken over
-	// (any of its hosts NOT in our new set — e.g. an alias dropped between two
-	// scope-hostnames fetches — would otherwise survive as a stale route and drift
-	// the gauge below the true live count).
-	for dk := range displaced {
-		for h, r := range e.routes {
-			if r.session == dk.sess && r.name == dk.name {
-				delete(e.routes, h)
-				delete(e.proxies, h)
-			}
-		}
-		dk.sess.mu.Lock()
-		delete(dk.sess.names, dk.name)
-		delete(dk.sess.hosts, dk.name)
-		dk.sess.mu.Unlock()
-	}
-
-	// Per-workspace (per-slug) tunnel cap, counted as DISTINCT tunnels (not route
-	// entries — a tunnel now has several with multi-host). PRD §12. Taking over
-	// a dead session's tunnel adds none, so it is allowed even after a
-	// downgrade left the workspace over its limit.
-	if limit := int(sess.tunnelLimit.Load()); limit > 0 && len(displaced) == 0 {
+	// Count distinct names on live sessions only. A reconnect may race
+	// dropSession, but each replay must still fit the current plan. Check
+	// before touching old routes so a refusal leaves cleanup to dropSession.
+	if limit := int(sess.tunnelLimit.Load()); limit > 0 {
 		live := 0
 		for s := range e.sessions {
-			if s.slug == sess.slug {
+			if s.workspaceKey == sess.workspaceKey && !s.transport.IsClosed() {
 				s.mu.Lock()
 				live += len(s.names)
 				s.mu.Unlock()
@@ -1411,6 +1396,22 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 					workspaceName(sess.slug), live, limit),
 			}
 		}
+	}
+
+	// Evict every host of each displaced tunnel, including aliases that
+	// disappeared since it registered. This also keeps dropSession from
+	// decrementing the active tunnel gauge a second time.
+	for dk := range displaced {
+		for h, r := range e.routes {
+			if r.session == dk.sess && r.name == dk.name {
+				delete(e.routes, h)
+				delete(e.proxies, h)
+			}
+		}
+		dk.sess.mu.Lock()
+		delete(dk.sess.names, dk.name)
+		delete(dk.sess.hosts, dk.name)
+		dk.sess.mu.Unlock()
 	}
 
 	for _, h := range hosts {
@@ -1501,7 +1502,7 @@ func (e *Edge) dropSession(sess *Session) {
 	sess.waitHelpers()
 	sess.waitStreamWatchers()
 	sess.authRelease.Do(func() {
-		e.releaseAuthenticated(sess.slug)
+		e.releaseAuthenticated(sess.workspaceKey)
 		e.metrics.addSessionState(sess.kind, "authenticated", -1)
 	})
 	closeReason := classifySessionClose(sess.transport.CloseInfo())
