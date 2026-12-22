@@ -828,7 +828,7 @@ func TestYamuxLocalAndRemoteCloseInfo(t *testing.T) {
 
 	local := client.CloseInfo()
 	if !local.CodeValid || local.Code != CloseAuth || local.Remote ||
-		local.Reason != "local auth rejection" || CloseReason(local) != "protocol" {
+		local.Reason != "local auth rejection" || CloseReason(local) != "auth" {
 		t.Fatalf("local CloseInfo = %+v, want retained local auth close", local)
 	}
 	remote := server.CloseInfo()

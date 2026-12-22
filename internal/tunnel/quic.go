@@ -24,6 +24,15 @@ const (
 	quicStreamOpenTimeout = 5 * time.Second
 )
 
+const (
+	quicInitialStreamWindow     int64 = 4 << 20
+	quicInitialConnectionWindow int64 = 16 << 20
+	quicMaxConnectionWindow     int64 = 64 << 20
+
+	// MaxQUICStreamWindow is the most one stream's receive window grows to.
+	MaxQUICStreamWindow int64 = 16 << 20
+)
+
 var errNoResolvedAddresses = errors.New("resolver returned no addresses")
 
 func commonQUICConfig() *quic.Config {
@@ -31,10 +40,10 @@ func commonQUICConfig() *quic.Config {
 		HandshakeIdleTimeout:           10 * time.Second,
 		MaxIdleTimeout:                 75 * time.Second,
 		KeepAlivePeriod:                0,
-		InitialStreamReceiveWindow:     4 << 20,
-		MaxStreamReceiveWindow:         16 << 20,
-		InitialConnectionReceiveWindow: 16 << 20,
-		MaxConnectionReceiveWindow:     64 << 20,
+		InitialStreamReceiveWindow:     uint64(quicInitialStreamWindow),
+		MaxStreamReceiveWindow:         uint64(MaxQUICStreamWindow),
+		InitialConnectionReceiveWindow: uint64(quicInitialConnectionWindow),
+		MaxConnectionReceiveWindow:     uint64(quicMaxConnectionWindow),
 		MaxIncomingUniStreams:          -1,
 		EnableDatagrams:                false,
 		DisablePathMTUDiscovery:        false,
@@ -47,10 +56,26 @@ func ClientQUICConfig() *quic.Config {
 	return cfg
 }
 
-func ServerQUICConfig() *quic.Config {
+// ServerQUICConfig returns the edge's QUIC settings. streamWindow is the most
+// one stream may hold that the edge hasn't passed on yet; 0 keeps the defaults.
+//
+// The edge opens every stream but the control stream and limits how many are
+// open at once, so stream windows alone decide how much memory QUIC can take.
+// The connection window is therefore set too large to ever run out. If it could,
+// a few visitors who stopped reading would use it up and stall every other
+// stream of that client.
+func ServerQUICConfig(streamWindow int64) *quic.Config {
 	cfg := commonQUICConfig()
 	cfg.MaxIncomingStreams = 1
 	cfg.Allow0RTT = false
+	if streamWindow > 0 {
+		cfg.InitialStreamReceiveWindow = uint64(min(quicInitialStreamWindow, streamWindow))
+		cfg.MaxStreamReceiveWindow = uint64(streamWindow)
+		// Twice what the streams can fill, because quic-go doesn't renew a
+		// window until a quarter of it is used.
+		cfg.InitialConnectionReceiveWindow = uint64(2 * AgentMaxStreams * streamWindow)
+		cfg.MaxConnectionReceiveWindow = cfg.InitialConnectionReceiveWindow
+	}
 	return cfg
 }
 
@@ -207,10 +232,22 @@ func (s *QUICSession) watch() {
 	s.state.finish(closeInfoFromQUIC(context.Cause(s.raw.Context())))
 }
 
+// keepRemoteClose records the peer's close from an error that carries it.
+// quic-go fails a connection's streams a moment before the connection itself
+// reports why it closed, and a caller that closes the session because of such an
+// error would otherwise replace the peer's reason with its own.
+func (s *QUICSession) keepRemoteClose(err error) {
+	var closed *quic.ApplicationError
+	if errors.As(err, &closed) && closed.Remote {
+		s.state.claim(closeInfoFromQUIC(err))
+	}
+}
+
 func (s *QUICSession) normalizeSessionError(err error) error {
 	if err == nil {
 		return nil
 	}
+	s.keepRemoteClose(err)
 	if s.raw.Context().Err() != nil ||
 		errors.Is(err, net.ErrClosed) {
 		return fmt.Errorf("%w: %w", ErrSessionClosed, err)
@@ -298,7 +335,7 @@ type QUICServerKeys struct {
 // socket, and constructs the listener. The returned io.Closer owns the
 // transport and socket; Listener.Close only stops admission so the edge can
 // drain accepted sessions before closing UDP I/O.
-func ListenQUIC(address string, tlsConfig *tls.Config, dataDir string, observe func(error)) (Listener, io.Closer, error) {
+func ListenQUIC(address string, tlsConfig *tls.Config, dataDir string, streamWindow int64, observe func(error)) (Listener, io.Closer, error) {
 	keys, err := loadQUICServerKeys(dataDir)
 	if err != nil {
 		return nil, nil, err
@@ -311,14 +348,14 @@ func ListenQUIC(address string, tlsConfig *tls.Config, dataDir string, observe f
 	if err != nil {
 		return nil, nil, err
 	}
-	listener, err := listenQUICOnUDP(conn, tlsConfig, keys, observe)
+	listener, err := listenQUICOnUDP(conn, tlsConfig, keys, streamWindow, observe)
 	if err != nil {
 		return nil, nil, err
 	}
 	return listener, quicTransportCloser{listener}, nil
 }
 
-func listenQUICOnUDP(conn *net.UDPConn, tlsConfig *tls.Config, keys QUICServerKeys, observe func(error)) (*QUICListener, error) {
+func listenQUICOnUDP(conn *net.UDPConn, tlsConfig *tls.Config, keys QUICServerKeys, streamWindow int64, observe func(error)) (*QUICListener, error) {
 	resetKey := quic.StatelessResetKey(keys.StatelessReset)
 	tokenKey := quic.TokenGeneratorKey(keys.TokenGenerator)
 	transport := &quic.Transport{
@@ -326,15 +363,15 @@ func listenQUICOnUDP(conn *net.UDPConn, tlsConfig *tls.Config, keys QUICServerKe
 		StatelessResetKey: &resetKey,
 		TokenGeneratorKey: &tokenKey,
 	}
-	if observe != nil {
-		transport.ConnContext = func(ctx context.Context, _ *quic.ClientInfo) (context.Context, error) {
+	transport.ConnContext = func(ctx context.Context, info *quic.ClientInfo) (context.Context, error) {
+		if observe != nil {
 			attempt := newQUICAttempt(observe)
 			ctx = context.WithValue(ctx, quicAttemptContextKey{}, attempt)
 			go attempt.watch(ctx)
-			return ctx, nil
 		}
+		return ctx, nil
 	}
-	listener, err := transport.Listen(ServerQUICTLSConfig(tlsConfig), ServerQUICConfig())
+	listener, err := transport.Listen(ServerQUICTLSConfig(tlsConfig), ServerQUICConfig(streamWindow))
 	if err != nil {
 		_ = transport.Close()
 		_ = conn.Close()

@@ -9,18 +9,18 @@ import (
 func TestMemoryStore(t *testing.T) {
 	s := NewMemoryStore(map[string]string{"T1": "turing", "T2": "hopper"})
 	// No requested scope → the token's slug.
-	if slug, ok := s.Resolve("T1", ""); !ok || slug != "turing" {
-		t.Errorf("Resolve(T1, \"\") = (%q, %v)", slug, ok)
+	if got, err := s.Resolve(t.Context(), "T1", ""); err != nil || got.Slug != "turing" {
+		t.Errorf("Resolve(T1, \"\") = (%+v, %v)", got, err)
 	}
 	// A matching requested scope is allowed.
-	if slug, ok := s.Resolve("T1", "turing"); !ok || slug != "turing" {
-		t.Errorf("Resolve(T1, turing) = (%q, %v)", slug, ok)
+	if got, err := s.Resolve(t.Context(), "T1", "turing"); err != nil || got.Slug != "turing" {
+		t.Errorf("Resolve(T1, turing) = (%+v, %v)", got, err)
 	}
 	// A different requested scope is rejected (single-scope credential).
-	if _, ok := s.Resolve("T1", "hopper"); ok {
+	if _, err := s.Resolve(t.Context(), "T1", "hopper"); err == nil {
 		t.Error("Resolve(T1, hopper) should reject — token can't act in another scope")
 	}
-	if _, ok := s.Resolve("nope", ""); ok {
+	if _, err := s.Resolve(t.Context(), "nope", ""); err == nil {
 		t.Error("Resolve(nope) should fail")
 	}
 }
@@ -36,8 +36,8 @@ func TestFileStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewFileStore: %v", err)
 	}
-	if slug, ok := s.Resolve("T2", ""); !ok || slug != "hopper" {
-		t.Errorf("Resolve(T2) = (%q, %v)", slug, ok)
+	if got, err := s.Resolve(t.Context(), "T2", ""); err != nil || got.Slug != "hopper" {
+		t.Errorf("Resolve(T2) = (%+v, %v)", got, err)
 	}
 }
 
@@ -52,8 +52,8 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open file: %v", err)
 	}
-	if slug, _ := s.Resolve("T", ""); slug != "s" {
-		t.Errorf("got %q", slug)
+	if got, _ := s.Resolve(t.Context(), "T", ""); got.Slug != "s" {
+		t.Errorf("got %+v", got)
 	}
 
 	if _, err := Open("memory:"); err != nil {

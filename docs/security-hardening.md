@@ -445,3 +445,9 @@ The edge reviewer flagged that the curated scrub list omitted the bare
 by the common idiom). Added `Client-IP` + `Proxy-Client-Ip`, `Wl-Proxy-Client-Ip`,
 `X-Proxyuser-Ip`, `X-Original-Forwarded-For`, `Forwarded-For`, `X-Forwarded`; the
 e2e forged-header test asserts them scrubbed.
+
+`X-Forwarded-Port` and `X-Forwarded-Prefix` are scrubbed too. They carry no
+client IP, but frameworks build redirects and absolute links from them, so a
+visitor who sends them could steer those links. The edge sets neither: the
+public URL is always `https` on the host in `X-Forwarded-Host`, with no path
+prefix.

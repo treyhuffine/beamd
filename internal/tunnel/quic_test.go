@@ -173,7 +173,7 @@ func newTestQUICStream(raw quicBidiStream) *quicStream {
 
 func TestQUICConfigContract(t *testing.T) {
 	client := ClientQUICConfig()
-	server := ServerQUICConfig()
+	server := ServerQUICConfig(0)
 	for name, cfg := range map[string]*quic.Config{"client": client, "server": server} {
 		if cfg.HandshakeIdleTimeout != 10*time.Second ||
 			cfg.MaxIdleTimeout != 75*time.Second ||
@@ -501,7 +501,7 @@ func TestCloseInfoFromQUICClassification(t *testing.T) {
 			codeValid: true,
 			remote:    true,
 			reason:    "peer rejected authentication",
-			label:     "protocol",
+			label:     "auth",
 		},
 		{
 			name:   "idle timeout",
@@ -643,6 +643,40 @@ func TestQUICClosePreservesAlreadyTerminalRemoteEvent(t *testing.T) {
 	raw.mu.Unlock()
 	if closeCalls != 0 {
 		t.Fatalf("raw close calls = %d, want zero after remote terminal event", closeCalls)
+	}
+}
+
+// Streams fail a moment before the connection says why it closed. Closing the
+// session over that error must not replace the peer's reason.
+func TestQUICKeepsRemoteCloseSeenOnAStream(t *testing.T) {
+	remote := &quic.ApplicationError{
+		Remote:       true,
+		ErrorCode:    quic.ApplicationErrorCode(CloseAuth),
+		ErrorMessage: "access ended",
+	}
+	raw := newFakeQUICSessionConn()
+	raw.acceptStream = func(context.Context) (quicBidiStream, error) { return nil, remote }
+	for name, fail := range map[string]func(*QUICSession) error{
+		"read": func(s *QUICSession) error {
+			_, err := newQUICStream(&fakeQUICStream{readErr: remote}, s).Read(make([]byte, 1))
+			return err
+		},
+		"accept": func(s *QUICSession) error {
+			_, err := s.AcceptStream(t.Context())
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := &QUICSession{raw: raw, state: newSessionState()}
+			if err := fail(session); err == nil {
+				t.Fatal("no error")
+			}
+			_ = session.CloseWithError(CloseProtocol, "control stream ended")
+			info := session.CloseInfo()
+			if !info.Remote || info.Code != CloseAuth || info.Reason != "access ended" {
+				t.Errorf("CloseInfo = %+v, want the peer's close", info)
+			}
+		})
 	}
 }
 
@@ -970,7 +1004,7 @@ func TestQUICDialerRetriesAddressSpecificTransportFailures(t *testing.T) {
 func TestQUICSessionIntegrationAndRemoteCloseInfo(t *testing.T) {
 	serverTLS := testServerTLSConfig(t)
 	dataDir := t.TempDir()
-	listener, transport, err := ListenQUIC("127.0.0.1:0", serverTLS, dataDir, nil)
+	listener, transport, err := ListenQUIC("127.0.0.1:0", serverTLS, dataDir, 0, nil)
 	if err != nil {
 		t.Fatalf("ListenQUIC: %v", err)
 	}
@@ -1131,5 +1165,99 @@ func testServerTLSConfig(t *testing.T) *tls.Config {
 			Certificate: [][]byte{der},
 			PrivateKey:  privateKey,
 		}},
+	}
+}
+
+// One stream may hold what the memory budget gives it, and all of a client's
+// streams together still can't use up the connection's window.
+func TestServerQUICConfigStreamWindow(t *testing.T) {
+	for _, tt := range []struct{ window, initial int64 }{
+		{256 << 10, 256 << 10},
+		{2 << 20, 2 << 20},
+		{MaxQUICStreamWindow, 4 << 20}, // a large one is grown into
+	} {
+		cfg := ServerQUICConfig(tt.window)
+		if cfg.InitialStreamReceiveWindow != uint64(tt.initial) || cfg.MaxStreamReceiveWindow != uint64(tt.window) {
+			t.Errorf("stream window %d: starts at %d and grows to %d, want %d and %d", tt.window,
+				cfg.InitialStreamReceiveWindow, cfg.MaxStreamReceiveWindow, tt.initial, tt.window)
+		}
+		// quic-go lets a window run down to three quarters before renewing it.
+		if left, held := cfg.InitialConnectionReceiveWindow/4*3, uint64(AgentMaxStreams+1)*uint64(tt.window); left < held {
+			t.Errorf("stream window %d: connection window %d can run out", tt.window, cfg.InitialConnectionReceiveWindow)
+		}
+		if cfg.MaxConnectionReceiveWindow != cfg.InitialConnectionReceiveWindow {
+			t.Errorf("stream window %d: connection window grows from %d to %d", tt.window,
+				cfg.InitialConnectionReceiveWindow, cfg.MaxConnectionReceiveWindow)
+		}
+	}
+}
+
+// Visitors who stopped reading must not freeze the tunnel for the rest, even
+// when they hold all of the client's streams but one.
+func TestQUICStalledStreamsLeaveRoomForOthers(t *testing.T) {
+	for name, stalled := range map[string]int{"a few": 6, "all but one": AgentMaxStreams - 1} {
+		t.Run(name, func(t *testing.T) {
+			listener, transport, err := ListenQUIC("127.0.0.1:0", testServerTLSConfig(t), t.TempDir(), 256<<10, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = transport.Close() })
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+
+			agent, err := NewQUICDialer().Dial(ctx, listener.Addr().String(), &tls.Config{InsecureSkipVerify: true}) //nolint:gosec // self-signed
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = agent.CloseWithError(CloseNormal, "done") })
+			go func() { // the app: a big answer to "b", a small one to anything else
+				for {
+					stream, err := agent.AcceptStream(ctx)
+					if err != nil {
+						return
+					}
+					go func() {
+						ask := make([]byte, 1)
+						if _, err := io.ReadFull(stream, ask); err != nil {
+							return
+						}
+						size := 32 << 10
+						if ask[0] == 'b' {
+							size = 32 << 20
+						}
+						_, _ = stream.Write(make([]byte, size))
+						_ = stream.Close()
+					}()
+				}
+			}()
+
+			edge, err := listener.Accept(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ask := func(what string) Stream {
+				stream, err := edge.OpenStream(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := stream.Write([]byte(what)); err != nil {
+					t.Fatal(err)
+				}
+				return stream
+			}
+			for range stalled {
+				// Reads fast at first, as while a socket buffer fills, then stops.
+				_, _ = io.CopyN(io.Discard, ask("b"), 256<<10)
+			}
+			time.Sleep(200 * time.Millisecond) // let them fill their windows
+			for i := range 40 {
+				stream := ask("s")
+				_ = stream.SetReadDeadline(time.Now().Add(5 * time.Second))
+				if n, err := io.Copy(io.Discard, stream); err != nil {
+					t.Fatalf("answer %d stopped after %d bytes beside stalled streams: %v", i, n, err)
+				}
+				_ = stream.Close()
+			}
+		})
 	}
 }

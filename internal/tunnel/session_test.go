@@ -49,7 +49,7 @@ func TestCloseReasonMapping(t *testing.T) {
 		{CloseInfo{CodeValid: true, Code: CloseSuperseded}, "normal"},
 		{CloseInfo{CodeValid: true, Code: CloseShutdown}, "shutdown"},
 		{CloseInfo{CodeValid: true, Code: CloseProtocol}, "protocol"},
-		{CloseInfo{CodeValid: true, Code: CloseAuth}, "protocol"},
+		{CloseInfo{CodeValid: true, Code: CloseAuth}, "auth"},
 		{CloseInfo{CodeValid: true, Code: CloseIdle}, "idle"},
 		{CloseInfo{CodeValid: true, Code: CloseCapacity}, "other"},
 		{CloseInfo{CodeValid: true, Code: 0xff}, "other"},

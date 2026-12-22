@@ -281,6 +281,7 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		LastFallbackReason:  diagnostics.LastFallbackReason,
 		ReconnectCount:      diagnostics.ReconnectCount,
 		LastCloseReason:     diagnostics.LastCloseReason,
+		AccessProblem:       diagnostics.AccessProblem,
 	})
 }
 

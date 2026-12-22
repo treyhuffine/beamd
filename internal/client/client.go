@@ -40,6 +40,7 @@ const (
 	DefaultHeartbeatInterval = 20 * time.Second
 	DefaultRegisterTimeout   = 5 * time.Second
 	DefaultReconnectInitial  = 500 * time.Millisecond
+	DefaultAccessRetry       = 5 * time.Minute
 	DefaultReconnectMax      = 30 * time.Second
 	DefaultTransport         = "tcp"
 
@@ -47,6 +48,7 @@ const (
 	candidateTimeout         = 5 * time.Second
 	candidateCleanupTimeout  = time.Second
 	quicReprobeInterval      = 10 * time.Minute
+	controlDrainTimeout      = time.Second
 	backendDialTimeout       = 5 * time.Second
 	maxStreamHandlers        = tunnel.AgentMaxStreams
 )
@@ -77,6 +79,15 @@ type Options struct {
 	// already defaulted and range-validated). See transport-performance-spec §8.1.
 	YamuxStreamWindowBytes int64
 
+	// AccessRetry is how often to try again after the edge ends this client's
+	// access. Trying often is pointless: someone has to restore it first.
+	AccessRetry time.Duration
+
+	// OnAccessChange, if set, is called with the edge's explanation when it ends
+	// this client's access while connected, and with "" when access is back. The
+	// client keeps trying in between, but slowly.
+	OnAccessChange func(problem string)
+
 	// Transport selects tcp, quic, or auto. Direct library callers retain the
 	// conservative tcp default; the CLI resolves hosted session credentials to
 	// auto before constructing Options.
@@ -95,6 +106,9 @@ func (o *Options) applyDefaults() error {
 	}
 	if o.ReconnectMax <= 0 {
 		o.ReconnectMax = DefaultReconnectMax
+	}
+	if o.AccessRetry <= 0 {
+		o.AccessRetry = DefaultAccessRetry
 	}
 	if o.Transport == "" {
 		o.Transport = DefaultTransport
@@ -117,6 +131,11 @@ type session struct {
 
 	pendingMu sync.Mutex
 	pending   *pendingRegister // single-slot, set under pendingMu
+
+	// controlDone is closed when readControl has read everything the edge sent.
+	// accessEnded is the edge's reason for ending access; read it after that.
+	controlDone chan struct{}
+	accessEnded string
 }
 
 // pendingRegister is the in-flight register awaiting its reply. Carrying the
@@ -150,6 +169,13 @@ type Client struct {
 	shape      string         // edge URL shape from hello_ok ("" from older edges → hyphen)
 	intended   map[string]int // name → port; the desired registration state
 	registerMu sync.Mutex     // serializes the *user-initiated* register flow
+
+	// accessProblem is why the edge is refusing this client's credentials, ""
+	// while they are good. accessChecks counts refusals, so a register that
+	// asked for a fresh attempt can tell when it was answered. Both under mu.
+	accessProblem string
+	accessChecks  uint64
+	retryNow      chan struct{} // asks manage to skip the rest of its wait
 
 	closeOnce sync.Once
 	closed    chan struct{}
@@ -204,6 +230,7 @@ func Connect(ctx context.Context, serverAddr, token string, opts ...Options) (*C
 		opts:         o,
 		intended:     make(map[string]int),
 		closed:       make(chan struct{}),
+		retryNow:     make(chan struct{}, 1),
 		handlerSlots: make(chan struct{}, maxStreamHandlers),
 		quicDialer:   tunnel.NewQUICDialer(),
 	}
@@ -242,6 +269,9 @@ type Diagnostics struct {
 	LastFallbackReason  string
 	ReconnectCount      uint64
 	LastCloseReason     string
+	// AccessProblem is the edge's explanation while it refuses this client's
+	// credentials, and empty otherwise.
+	AccessProblem string
 }
 
 func (c *Client) Diagnostics() Diagnostics {
@@ -251,6 +281,40 @@ func (c *Client) Diagnostics() Diagnostics {
 		LastFallbackReason:  atomicString(&c.lastFallback),
 		ReconnectCount:      c.reconnectCount.Load(),
 		LastCloseReason:     atomicString(&c.lastClose),
+		AccessProblem:       c.currentAccessProblem(),
+	}
+}
+
+func (c *Client) currentAccessProblem() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.accessProblem
+}
+
+// setAccessProblem records why the edge refuses this client, or "" once it is
+// let back in. It keeps the first explanation: that is the one from when access
+// ended, and later refusals only repeat it in other words.
+func (c *Client) setAccessProblem(problem string) {
+	c.mu.Lock()
+	had := c.accessProblem != ""
+	if problem == "" || !had {
+		c.accessProblem = problem
+	}
+	if problem != "" {
+		c.accessChecks++
+	}
+	c.mu.Unlock()
+	if had == (problem != "") {
+		return
+	}
+	if problem != "" {
+		slog.Info("client: the edge ended access; retrying slowly",
+			"event", "access_ended", "reason", problem, "retry_every", c.opts.AccessRetry)
+	} else {
+		slog.Info("client: access restored", "event", "access_restored")
+	}
+	if c.opts.OnAccessChange != nil {
+		c.opts.OnAccessChange(problem)
 	}
 }
 
@@ -346,10 +410,25 @@ func (c *Client) Register(name string, port int) (string, error) {
 // for one if disconnected). Assumes c.registerMu is held.
 func (c *Client) registerNow(name string, port int) (string, error) {
 	deadline := time.Now().Add(c.opts.RegisterTimeout)
+	c.mu.Lock()
+	refused, checksBefore := c.accessProblem != "", c.accessChecks
+	c.mu.Unlock()
+	if refused {
+		// The next attempt may be minutes away. Someone is waiting now, and
+		// they may just have fixed the problem.
+		select {
+		case c.retryNow <- struct{}{}:
+		default:
+		}
+	}
 	for {
 		c.mu.Lock()
 		s := c.sess
+		problem, checks := c.accessProblem, c.accessChecks
 		c.mu.Unlock()
+		if problem != "" && checks > checksBefore {
+			return "", errors.New(problem)
+		}
 		if s != nil && !sessionUnavailable(s) {
 			url, err := c.doRegisterOnSessionUntil(s, name, port, deadline)
 			if !errors.Is(err, errSessionUnavailable) {
@@ -670,7 +749,11 @@ func (c *Client) negotiateCandidate(
 		Scope:        c.opts.Scope,
 		MaxStreams:   maxStreamHandlers,
 		ProtoVersion: proto.ProtoVersion,
-	}); err != nil {
+	}); err != nil && !transport.IsClosed() {
+		// An edge that refuses the hello closes right after answering, and over
+		// TCP that close can fail this write although the hello got through. So
+		// on a closed session, read on: a waiting answer says why, and without
+		// one the read fails at once.
 		failure := classifyAvailabilityFailure(ctx, fmt.Errorf("send hello: %w", err))
 		return nil, proto.HelloOK{}, failCandidate(candidate, failure)
 	}
@@ -696,9 +779,7 @@ func (c *Client) negotiateCandidate(
 			code = tunnel.CloseAuth
 		}
 		_ = transport.CloseWithError(code, msg.Code)
-		failure := &candidateError{
-			err: fmt.Errorf("server rejected hello: %s — %s", msg.Code, msg.Message),
-		}
+		failure := &candidateError{err: &helloRejection{code: msg.Code, message: msg.Message}}
 		return nil, proto.HelloOK{}, failCandidate(candidate, failure)
 	}
 	if typ != proto.TypeHelloOK {
@@ -723,6 +804,14 @@ func (c *Client) negotiateCandidate(
 	_ = control.SetDeadline(time.Time{})
 	candidate.br = br
 	return candidate, hok, nil
+}
+
+// helloRejection is the edge's own refusal of a hello, as opposed to a failure
+// to reach it.
+type helloRejection struct{ code, message string }
+
+func (e *helloRejection) Error() string {
+	return fmt.Sprintf("server rejected hello: %s — %s", e.code, e.message)
 }
 
 // closedHelloRejection preserves the authoritative QUIC close classification
@@ -766,6 +855,8 @@ func helloRejectionFromCloseInfo(info tunnel.CloseInfo) *candidateError {
 		}
 	case tunnel.CloseShutdown:
 		code = proto.CodeShutdown
+	case tunnel.CloseUnavailable:
+		code = proto.CodeAuthUnavailable
 	default:
 		// Every authenticated QUIC application close is terminal, even when
 		// a future peer uses a code this client doesn't recognize. Falling
@@ -777,9 +868,7 @@ func helloRejectionFromCloseInfo(info tunnel.CloseInfo) *candidateError {
 	if message == "" {
 		message = "connection rejected"
 	}
-	return &candidateError{
-		err: fmt.Errorf("server rejected hello: %s — %s", code, message),
-	}
+	return &candidateError{err: &helloRejection{code: code, message: message}}
 }
 
 func helloFailureFromCloseInfo(info tunnel.CloseInfo) *candidateError {
@@ -920,6 +1009,7 @@ func (c *Client) installSession(s *session, hok proto.HelloOK, first bool) error
 		c.mu.Unlock()
 		return fmt.Errorf("slug changed across reconnect: %s → %s", c.slug, hok.Slug)
 	}
+	s.controlDone = make(chan struct{})
 	c.sess = s
 	c.lastSuccessful = s.transport.Kind()
 	if s.transport.Kind() == tunnel.KindQUIC {
@@ -964,13 +1054,18 @@ func (c *Client) manage() {
 		c.mu.Unlock()
 		closeReason := tunnel.CloseReason(s.transport.CloseInfo())
 		c.lastClose.Store(closeReason)
-		slog.Warn("client: session closed, reconnecting",
-			"event", "session_closed",
-			"transport", s.transport.Kind(),
-			"close_reason", closeReason,
-		)
 
-		backoff := c.opts.ReconnectInitial
+		backoff, maxBackoff := c.opts.ReconnectInitial, c.opts.ReconnectMax
+		if reason := accessEndedReason(s); reason != "" {
+			c.setAccessProblem(reason)
+			backoff, maxBackoff = c.opts.AccessRetry, c.opts.AccessRetry
+		} else {
+			slog.Warn("client: session closed, reconnecting",
+				"event", "session_closed",
+				"transport", s.transport.Kind(),
+				"close_reason", closeReason,
+			)
+		}
 		// `error{code:"shutdown"}` from the server pre-sets skipBackoff.
 		// QUIC may deliver the authoritative CONNECTION_CLOSE without the
 		// preceding stream record, so CloseInfo independently triggers the
@@ -981,12 +1076,10 @@ func (c *Client) manage() {
 				select {
 				case <-c.closed:
 					return
-				case <-time.After(jitter(backoff)):
+				case <-c.retryNow:
+				case <-time.After(jitter(backoff, maxBackoff)):
 				}
-				backoff *= 2
-				if backoff > c.opts.ReconnectMax {
-					backoff = c.opts.ReconnectMax
-				}
+				backoff = min(backoff*2, maxBackoff)
 			}
 			skipFirstWait = false
 
@@ -1001,14 +1094,46 @@ func (c *Client) manage() {
 			err := c.connectOnce(ctx, false)
 			cancel()
 			if err == nil {
+				c.setAccessProblem("")
 				// Replay in the background so manage() goes straight back to
 				// watching Session.Done — a wedged replay must never stop us from
 				// noticing the session died.
 				go c.replayLoop()
 				break
 			}
+			// A refused credential can start working again (a paused workspace
+			// is upgraded), so never give up, but settle into a slow retry. Get
+			// there gradually: edges before 0.0.12 also answer bad_token while
+			// they can't reach the web app.
+			var rejection *helloRejection
+			if errors.As(err, &rejection) && rejection.code == proto.CodeBadToken {
+				maxBackoff = c.opts.AccessRetry
+				c.setAccessProblem(rejection.message)
+				continue
+			}
+			maxBackoff = c.opts.ReconnectMax
+			backoff = min(backoff, maxBackoff)
 			slog.Warn("client: reconnect attempt failed", "err", err.Error(), "backoff", backoff)
 		}
+	}
+}
+
+// accessEndedReason returns the edge's explanation if it closed s because the
+// credential stopped being good, or "". Over QUIC the close itself says so. Over
+// TCP a close carries no reason, so it takes the message on the control stream,
+// which may still be on its way through readControl.
+func accessEndedReason(s *session) string {
+	if info := s.transport.CloseInfo(); info.Remote && info.CodeValid {
+		if info.Code == tunnel.CloseAuth {
+			return info.Reason
+		}
+		return ""
+	}
+	select {
+	case <-s.controlDone:
+		return s.accessEnded
+	case <-time.After(controlDrainTimeout):
+		return ""
 	}
 }
 
@@ -1041,7 +1166,7 @@ func (c *Client) replayLoop() {
 			return
 		case <-s.transport.Done():
 			return
-		case <-time.After(jitter(backoff)):
+		case <-time.After(jitter(backoff, c.opts.ReconnectMax)):
 		}
 		backoff *= 2
 		if backoff > c.opts.ReconnectMax {
@@ -1101,6 +1226,7 @@ func (c *Client) readControl(s *session) {
 	terminalCode := tunnel.CloseProtocol
 	terminalReason := "control stream ended"
 	defer func() {
+		close(s.controlDone)
 		_ = s.transport.CloseWithError(terminalCode, terminalReason)
 		_ = s.control.CloseWrite()
 	}()
@@ -1145,12 +1271,19 @@ func (c *Client) readControl(s *session) {
 				}
 				slog.Info("client: server signaled shutdown — reconnect will skip backoff")
 			}
+			if msg.Code == proto.CodeAccessEnded {
+				s.accessEnded = msg.Message
+				terminalCode = tunnel.CloseAuth
+				terminalReason = msg.Message
+			}
 			// A register-scoped error carries the register's Name; drop it if it
 			// names a DIFFERENT register than the one in flight (a late error
 			// from an already-timed-out register would otherwise fail the next
 			// register and orphan a live tunnel). An empty Name is
 			// connection-scoped (or from an older edge) → deliver as before.
 			switch {
+			case pending == nil && msg.Code == proto.CodeAccessEnded:
+				// manage reports it once the session is down.
 			case pending == nil:
 				slog.Warn("client: unsolicited error", "code", msg.Code, "name", msg.Name, "msg", msg.Message)
 			case msg.Name != "" && msg.Name != pending.name:
@@ -1337,8 +1470,10 @@ func dialLocalBackend(
 	return dialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
 }
 
-func jitter(d time.Duration) time.Duration {
-	// ±25% jitter so reconnect storms don't synchronize.
-	delta := time.Duration(rand.Int63n(int64(d / 2)))
-	return d - d/4 + delta
+func jitter(d, ceiling time.Duration) time.Duration {
+	// Draw from the bounded range so retries still spread out at the ceiling.
+	d = min(d, ceiling)
+	low := d - d/4
+	high := d + min(d/4, ceiling-d)
+	return low + time.Duration(rand.Int63n(int64(high-low)+1))
 }

@@ -7,6 +7,36 @@ All notable changes to beamd are documented here. The format is based on
 
 ### Added
 
+- **Tunnel limits per workspace, from the control plane.** A hosted web app can
+  send `max_tunnels` with each workspace in its `verify-token` answer, and the
+  edge enforces it across all of that workspace's clients. Without it the edge
+  uses `max_tunnels_per_token` (default 25), as before. An optional
+  `workspace_id` keeps tunnels, clients and requests on one shared limit
+  per resource across workspace renames and aliases.
+- **Live credential checks.** The edge asks the control plane about every
+  connected client again about once a minute. Revoking a key, pausing a
+  workspace or removing a member now ends tunnels that are already open. A new
+  `max_tunnels` applies without a reconnect. If the control plane is down or
+  answers with an error, tunnels stay up.
+- **`beamd` says why a tunnel went away.** When access ends, `open`, `run` and
+  `status` name the workspace, the likely reasons and the dashboard, and
+  `status --json` and the agent's `/healthz` carry `accessProblem`. The client
+  then checks back at most every five minutes, so tunnels return by themselves
+  when access does.
+- **Fair sharing.** `max_sessions_per_workspace` and `max_streams_per_workspace`
+  keep one workspace from taking every slot. They default to three quarters of
+  the totals.
+- **A short wait instead of an instant 503.** A request that finds every stream
+  slot taken waits up to `stream_wait_ms` (default 2 seconds) for one to free
+  up. After that it gets the same 503 as before.
+- `transport_memory_mb` sets how much memory the edge may use for data that slow
+  visitors haven't taken yet. It defaults to half of the machine's memory.
+- New metrics: `beam_transport_stream_waits_total`,
+  `beam_transport_stream_wait_seconds_total`, `beam_transport_streams_waiting`
+  and `beam_credential_rechecks_total`.
+- `scripts/perf-edge.sh` load-tests an edge on a virtual machine shaped like the
+  hosted server. Results are in `test/perf/results/`.
+
 - **Agent skill:** `skills/beamd/SKILL.md`, installable with
   `npx skills add dynamismlabs/beamd`. Teaches agents the CLI workflow
   (login check, `open -d --json`, `run` for dev servers that reject the tunnel
@@ -22,6 +52,29 @@ All notable changes to beamd are documented here. The format is based on
 
 ### Changed
 
+- **Higher default limits:** 64 connected clients (was 8), 256 requests in
+  flight (was 128) and 128 per client (was 64). They fit a server with 512 MB of
+  memory. The old maximums of 8 clients and 256 requests are gone.
+- **Windows are sized from memory.** Each request gets the largest receive window
+  that fits `transport_memory_mb`: up to 4 MiB over TCP and 16 MiB over QUIC. It
+  depends on `max_streams_total`, not on how many clients are connected. On an
+  edge that allows many requests at once, a single large long-distance download
+  can be slower than before. `BEAMD_YAMUX_STREAM_WINDOW_BYTES` still overrides
+  the TCP window.
+- The number of connected clients no longer counts toward the QUIC memory check.
+- `over_limit` and `bad_token` messages name the workspace, the limit and what
+  to do. The codes are the same.
+- When the control plane can't be reached, a new connection is refused with
+  `auth_unavailable` instead of `bad_token`. A `404` from `verify-token` now
+  counts as unreachable too. Only a `200` with no workspace is a refusal.
+- **Slow visitors no longer freeze a tunnel over QUIC.** A few visitors who
+  stopped reading a large download could use up a client's whole receive window,
+  and every other visitor of that client got a 502. Requests no longer share a
+  window, so any number of them can stall without holding up the rest.
+- Over TCP, a refused client could sometimes report a closed session instead of
+  the edge's reason. It now shows the reason.
+- The edge accepts 512 TLS handshakes at a time (was 128), so a page that opens
+  hundreds of connections at once is no longer cut short.
 - **TCP fallback correctness:** restore yamux's five-minute graceful-close
   fallback. The former five-second timer could reset a healthy lossy transfer
   and discard an unread buffered response tail, producing `unexpected EOF`.
@@ -43,3 +96,10 @@ All notable changes to beamd are documented here. The format is based on
   edge first, then `beamd reload` the agent. See
   [`docs/transport-performance-spec.md`](docs/transport-performance-spec.md)
   Part A.
+
+### Security
+
+- `X-Forwarded-Port` and `X-Forwarded-Prefix` sent by a visitor are removed
+  before a request reaches the tunneled app, like the other forwarding headers.
+  Apps that build redirects or links from them could be steered by a visitor.
+  The edge sets neither.

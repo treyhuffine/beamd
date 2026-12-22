@@ -46,13 +46,14 @@ func TestLoadServer_Valid(t *testing.T) {
 	if !cfg.DisableQUIC {
 		t.Error("DisableQUIC = false, want shipped default true")
 	}
-	if cfg.MaxStreamsPerSession != 64 || cfg.MaxStreamsTotal != 128 ||
-		cfg.MaxPreAuthSessions != 32 || cfg.MaxSessionsTotal != 8 {
+	if cfg.MaxStreamsPerSession != 128 || cfg.MaxStreamsTotal != 256 ||
+		cfg.MaxPreAuthSessions != 32 || cfg.MaxSessionsTotal != 64 ||
+		cfg.MaxStreamsPerWorkspace != 192 || cfg.MaxSessionsPerWorkspace != 48 ||
+		cfg.StreamWaitMs != 2000 {
 		t.Errorf("Part B defaults not applied: %+v", cfg)
 	}
-	if cfg.YamuxStreamWindowBytes != DefaultYamuxStreamWindowBytes {
-		t.Errorf("YamuxStreamWindowBytes = %d, want %d",
-			cfg.YamuxStreamWindowBytes, DefaultYamuxStreamWindowBytes)
+	if cfg.YamuxStreamWindowBytes < MinYamuxStreamWindowBytes || cfg.YamuxStreamWindowBytes > DefaultYamuxStreamWindowBytes {
+		t.Errorf("YamuxStreamWindowBytes = %d, want it sized from this machine's memory", cfg.YamuxStreamWindowBytes)
 	}
 }
 
@@ -176,6 +177,10 @@ func TestLoadServer_PartBPresentEmptyEnvFails(t *testing.T) {
 		"BEAMD_MAX_STREAMS_TOTAL",
 		"BEAMD_MAX_PRE_AUTH_SESSIONS",
 		"BEAMD_MAX_SESSIONS_TOTAL",
+		"BEAMD_MAX_STREAMS_PER_WORKSPACE",
+		"BEAMD_MAX_SESSIONS_PER_WORKSPACE",
+		"BEAMD_STREAM_WAIT_MS",
+		"BEAMD_TRANSPORT_MEMORY_MB",
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML)
@@ -195,6 +200,7 @@ func TestLoadServer_PartBInvalidEnvFails(t *testing.T) {
 		"BEAMD_MAX_STREAMS_TOTAL":       "12x",
 		"BEAMD_MAX_PRE_AUTH_SESSIONS":   "9999999999999999999999999",
 		"BEAMD_MAX_SESSIONS_TOTAL":      "1.5",
+		"BEAMD_STREAM_WAIT_MS":          "2s",
 	}
 	for name, value := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -235,12 +241,19 @@ func TestServerFinalizeRuntime_CapacityBounds(t *testing.T) {
 	}{
 		{"per-session-negative", func(s *Server) { s.MaxStreamsPerSession = -1 }, "max_streams_per_session"},
 		{"per-session-high", func(s *Server) { s.MaxStreamsPerSession = 129 }, "max_streams_per_session"},
-		{"total-below-session", func(s *Server) { s.MaxStreamsTotal = 63 }, "max_streams_total"},
-		{"total-high", func(s *Server) { s.MaxStreamsTotal = 257 }, "max_streams_total"},
+		{"total-below-session", func(s *Server) { s.MaxStreamsTotal = 127 }, "max_streams_total"},
+		{"total-high", func(s *Server) { s.MaxStreamsTotal = 8193 }, "max_streams_total"},
+		{"workspace-streams-negative", func(s *Server) { s.MaxStreamsPerWorkspace = -1 }, "max_streams_per_workspace"},
+		{"workspace-streams-over-total", func(s *Server) { s.MaxStreamsPerWorkspace = 257 }, "max_streams_per_workspace"},
+		{"workspace-sessions-negative", func(s *Server) { s.MaxSessionsPerWorkspace = -1 }, "max_sessions_per_workspace"},
+		{"workspace-sessions-over-total", func(s *Server) { s.MaxSessionsPerWorkspace = 65 }, "max_sessions_per_workspace"},
+		{"wait-negative", func(s *Server) { s.StreamWaitMs = -2 }, "stream_wait_ms"},
+		{"wait-high", func(s *Server) { s.StreamWaitMs = 30_001 }, "stream_wait_ms"},
+		{"memory-low", func(s *Server) { s.TransportMemoryMB = 63 }, "transport_memory_mb"},
 		{"preauth-negative", func(s *Server) { s.MaxPreAuthSessions = -1 }, "max_pre_auth_sessions"},
-		{"preauth-high", func(s *Server) { s.MaxPreAuthSessions = 129 }, "max_pre_auth_sessions"},
+		{"preauth-high", func(s *Server) { s.MaxPreAuthSessions = 1025 }, "max_pre_auth_sessions"},
 		{"sessions-negative", func(s *Server) { s.MaxSessionsTotal = -1 }, "max_sessions_total"},
-		{"sessions-high", func(s *Server) { s.MaxSessionsTotal = 9 }, "max_sessions_total"},
+		{"sessions-high", func(s *Server) { s.MaxSessionsTotal = 4097 }, "max_sessions_total"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -258,6 +271,7 @@ func TestServerFinalizeRuntime_CapacityBounds(t *testing.T) {
 func TestServerFinalizeRuntime_WindowProductsAndIdempotence(t *testing.T) {
 	cfg := defaultServer()
 	cfg.ListenHTTPS = ":8443"
+	cfg.TransportMemoryMB = 2048
 	cfg.YamuxStreamWindowBytes = 8 << 20
 	cfg.MaxStreamsTotal = 128
 	if err := cfg.FinalizeRuntime(); err != nil {
@@ -270,17 +284,19 @@ func TestServerFinalizeRuntime_WindowProductsAndIdempotence(t *testing.T) {
 		t.Errorf("derived ListenQUIC = %q, want :8443", cfg.ListenQUIC)
 	}
 
+	cfg.MaxStreamsPerWorkspace = 0 // derive it again
 	cfg.MaxStreamsTotal = 129
 	err := cfg.FinalizeRuntime()
 	if err == nil ||
 		!strings.Contains(err.Error(), YamuxWindowEnvVar) ||
 		!strings.Contains(err.Error(), "max_streams_total=129") ||
-		!strings.Contains(err.Error(), "1073741824") {
-		t.Fatalf("product error = %v, want both effective values and 1 GiB maximum", err)
+		!strings.Contains(err.Error(), "2048 MiB transport memory budget") {
+		t.Fatalf("product error = %v, want both effective values and the budget", err)
 	}
 
 	cfg = defaultServer()
 	cfg.ListenHTTPS = ":8443"
+	cfg.TransportMemoryMB = 1024
 	cfg.YamuxStreamWindowBytes = 16 << 20
 	cfg.MaxStreamsPerSession = 32
 	cfg.MaxStreamsTotal = 32

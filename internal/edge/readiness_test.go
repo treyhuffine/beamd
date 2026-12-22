@@ -50,6 +50,7 @@ func TestServeDoesNotLogReadyUntilEveryEnabledListenerBinds(t *testing.T) {
 		string,
 		*tls.Config,
 		string,
+		int64,
 		func(error),
 	) (tunnel.Listener, io.Closer, error) {
 		conn, dialErr := net.DialTimeout("tcp", tcpAddress, time.Second)

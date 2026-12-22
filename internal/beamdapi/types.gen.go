@@ -136,19 +136,6 @@ type BeamAuthDiscovery struct {
 	VerificationUri string `json:"verification_uri"`
 }
 
-// CreateTokenInput defines model for CreateTokenInput.
-type CreateTokenInput struct {
-	Label *string `json:"label,omitempty"`
-}
-
-// CreatedToken defines model for CreatedToken.
-type CreatedToken struct {
-	CreatedAt string  `json:"createdAt"`
-	Id        string  `json:"id"`
-	Label     *string `json:"label"`
-	Token     string  `json:"token"`
-}
-
 // CustomDomainRef defines model for CustomDomainRef.
 type CustomDomainRef struct {
 	CertMode CustomDomainRefCertMode `json:"cert_mode"`
@@ -231,12 +218,6 @@ type ResolveHostResponse struct {
 // ResolveHostResponseCertMode defines model for ResolveHostResponse.CertMode.
 type ResolveHostResponseCertMode string
 
-// RevokeResult defines model for RevokeResult.
-type RevokeResult struct {
-	Id      string `json:"id"`
-	Revoked bool   `json:"revoked"`
-}
-
 // ScopeHostnamesResponse defines model for ScopeHostnamesResponse.
 type ScopeHostnamesResponse struct {
 	Domains     []CustomDomainRef           `json:"domains"`
@@ -301,14 +282,24 @@ type VerifyTokenRequest struct {
 
 // VerifyTokenResponse defines model for VerifyTokenResponse.
 type VerifyTokenResponse struct {
-	Kind   *VerifyTokenResponseKind `json:"kind,omitempty"`
-	Scopes *[]ScopeRef              `json:"scopes,omitempty"`
-	Slug   *string                  `json:"slug,omitempty"`
-	User   *string                  `json:"user,omitempty"`
+	Kind        *VerifyTokenResponseKind `json:"kind,omitempty"`
+	MaxTunnels  *int                     `json:"max_tunnels,omitempty"`
+	Scopes      *[]VerifyTokenScope      `json:"scopes,omitempty"`
+	Slug        *string                  `json:"slug,omitempty"`
+	User        *string                  `json:"user,omitempty"`
+	WorkspaceId *string                  `json:"workspace_id,omitempty"`
 }
 
 // VerifyTokenResponseKind defines model for VerifyTokenResponse.Kind.
 type VerifyTokenResponseKind string
+
+// VerifyTokenScope defines model for VerifyTokenScope.
+type VerifyTokenScope struct {
+	MaxTunnels  *int    `json:"max_tunnels,omitempty"`
+	Role        *string `json:"role,omitempty"`
+	Slug        string  `json:"slug"`
+	WorkspaceId *string `json:"workspace_id,omitempty"`
+}
 
 // Workspace defines model for Workspace.
 type Workspace struct {
@@ -341,6 +332,3 @@ type IngestRequestsJSONRequestBody = RequestBatch
 
 // VerifyTokenJSONRequestBody defines body for VerifyToken for application/json ContentType.
 type VerifyTokenJSONRequestBody = VerifyTokenRequest
-
-// CreateTokenJSONRequestBody defines body for CreateToken for application/json ContentType.
-type CreateTokenJSONRequestBody = CreateTokenInput

@@ -253,9 +253,10 @@ func TestControlEOFClosesSessionBeforeControlSendHalf(t *testing.T) {
 	control := newSelectionTestStream(events)
 	transport := newSelectionTestSession(tunnel.KindQUIC, events)
 	s := &session{
-		transport: transport,
-		control:   control,
-		br:        bufio.NewReader(control),
+		transport:   transport,
+		control:     control,
+		br:          bufio.NewReader(control),
+		controlDone: make(chan struct{}),
 	}
 	c := newSelectionTestClient("unused", Options{Transport: "quic"})
 
@@ -275,9 +276,10 @@ func TestControlShutdownMessageClaimsShutdownBeforeEOF(t *testing.T) {
 	events := make(chan string, 1)
 	transport := newSelectionTestSession(tunnel.KindQUIC, events)
 	s := &session{
-		transport: transport,
-		control:   control,
-		br:        bufio.NewReader(control),
+		transport:   transport,
+		control:     control,
+		br:          bufio.NewReader(control),
+		controlDone: make(chan struct{}),
 	}
 	c := newSelectionTestClient("unused", Options{Transport: "quic"})
 
@@ -1323,7 +1325,7 @@ func newTerminalDualEdge(t *testing.T, reply func(tunnel.Stream) error) *termina
 		if err != nil {
 			t.Fatalf("listen TCP: %v", err)
 		}
-		quicListener, quicIO, err = tunnel.ListenQUIC(rawTCP.Addr().String(), tlsConfig, keyDir, nil)
+		quicListener, quicIO, err = tunnel.ListenQUIC(rawTCP.Addr().String(), tlsConfig, keyDir, 0, nil)
 		if err == nil {
 			break
 		}

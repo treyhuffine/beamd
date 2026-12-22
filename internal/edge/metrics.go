@@ -2,6 +2,7 @@ package edge
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dynamismlabs/beamd/internal/auth"
 	"github.com/dynamismlabs/beamd/internal/tunnel"
 )
 
@@ -30,12 +32,17 @@ type metrics struct {
 	sessionTotal     [2]atomic.Int64
 	streamActive     [2]atomic.Int64
 	handshakeErrors  [2][4]atomic.Int64
-	sessionCloses    [2][6]atomic.Int64
+	sessionCloses    [2][len(closeReasonLabels)]atomic.Int64
 	streamOpenErrors [2][3]atomic.Int64
-	capacityRejected [5]atomic.Int64
+	capacityRejected [len(capacityScopeLabels)]atomic.Int64
 	sessionCapacity  atomic.Int64
 	globalCapacity   atomic.Int64
 	yamuxWindow      atomic.Int64
+
+	streamsWaiting    atomic.Int64
+	streamWaits       [len(streamWaitLabels)]atomic.Int64
+	streamWaitNanos   atomic.Int64
+	credentialRecheck [len(recheckLabels)]atomic.Int64
 
 	mu sync.Mutex
 	// requestsByStatus[status] = total seen
@@ -46,9 +53,11 @@ var (
 	transportLabels       = [...]string{"tcp", "quic"}
 	sessionStateLabels    = [...]string{"preauth", "authenticated"}
 	handshakeReasonLabels = [...]string{"timeout", "tls", "protocol", "other"}
-	closeReasonLabels     = [...]string{"normal", "shutdown", "idle", "protocol", "network", "other"}
+	closeReasonLabels     = [...]string{"normal", "shutdown", "idle", "protocol", "auth", "network", "other"}
 	openReasonLabels      = [...]string{"timeout", "closed", "other"}
-	capacityScopeLabels   = [...]string{"tls_handshake", "preauth_session", "authenticated_session", "session_stream", "global_stream"}
+	capacityScopeLabels   = [...]string{"tls_handshake", "preauth_session", "authenticated_session", "workspace_session", "session_stream", "workspace_stream", "global_stream"}
+	streamWaitLabels      = [...]string{"served", "timeout", "gone"}
+	recheckLabels         = [...]string{"ok", "rejected", "unavailable"}
 )
 
 func newMetrics() *metrics {
@@ -139,6 +148,31 @@ func (m *metrics) recordCapacityRejection(scope string) {
 	}
 }
 
+// recordStreamWait counts one request that had to wait for a stream slot and how
+// that ended: it got one, time ran out, or the visitor or client went away.
+func (m *metrics) recordStreamWait(waited time.Duration, err error) {
+	result := 0
+	switch {
+	case errors.Is(err, tunnel.ErrCapacity):
+		result = 1
+	case err != nil:
+		result = 2
+	}
+	m.streamWaits[result].Add(1)
+	m.streamWaitNanos.Add(int64(waited))
+}
+
+func (m *metrics) recordRecheck(err error) {
+	result := 0
+	switch {
+	case errors.Is(err, auth.ErrRejected):
+		result = 1
+	case err != nil:
+		result = 2
+	}
+	m.credentialRecheck[result].Add(1)
+}
+
 // writeText emits the Prometheus text exposition format. certIssuance
 // is passed in because it lives on certs.Manager.
 func (m *metrics) writeText(w io.Writer, certIssuance int64) {
@@ -204,7 +238,7 @@ func (m *metrics) writeText(w io.Writer, certIssuance int64) {
 		}
 	}
 
-	fmt.Fprintln(w, "# HELP beam_transport_capacity_rejections_total Immediate capacity rejections.")
+	fmt.Fprintln(w, "# HELP beam_transport_capacity_rejections_total Connections and requests refused at a capacity limit.")
 	fmt.Fprintln(w, "# TYPE beam_transport_capacity_rejections_total counter")
 	for si, scope := range capacityScopeLabels {
 		fmt.Fprintf(w, "beam_transport_capacity_rejections_total{scope=%q} %d\n", scope, m.capacityRejected[si].Load())
@@ -214,6 +248,26 @@ func (m *metrics) writeText(w io.Writer, certIssuance int64) {
 	fmt.Fprintln(w, "# TYPE beam_transport_stream_capacity gauge")
 	fmt.Fprintf(w, "beam_transport_stream_capacity{scope=\"session\"} %d\n", m.sessionCapacity.Load())
 	fmt.Fprintf(w, "beam_transport_stream_capacity{scope=\"global\"} %d\n", m.globalCapacity.Load())
+
+	fmt.Fprintln(w, "# HELP beam_transport_streams_waiting Requests waiting for a stream slot.")
+	fmt.Fprintln(w, "# TYPE beam_transport_streams_waiting gauge")
+	fmt.Fprintf(w, "beam_transport_streams_waiting %d\n", m.streamsWaiting.Load())
+
+	fmt.Fprintln(w, "# HELP beam_transport_stream_waits_total Requests that had to wait for a stream slot, by result.")
+	fmt.Fprintln(w, "# TYPE beam_transport_stream_waits_total counter")
+	for i, result := range streamWaitLabels {
+		fmt.Fprintf(w, "beam_transport_stream_waits_total{result=%q} %d\n", result, m.streamWaits[i].Load())
+	}
+
+	fmt.Fprintln(w, "# HELP beam_transport_stream_wait_seconds_total Time requests spent waiting for a stream slot.")
+	fmt.Fprintln(w, "# TYPE beam_transport_stream_wait_seconds_total counter")
+	fmt.Fprintf(w, "beam_transport_stream_wait_seconds_total %g\n", time.Duration(m.streamWaitNanos.Load()).Seconds())
+
+	fmt.Fprintln(w, "# HELP beam_credential_rechecks_total Credential checks on live sessions, by result.")
+	fmt.Fprintln(w, "# TYPE beam_credential_rechecks_total counter")
+	for i, result := range recheckLabels {
+		fmt.Fprintf(w, "beam_credential_rechecks_total{result=%q} %d\n", result, m.credentialRecheck[i].Load())
+	}
 
 	fmt.Fprintln(w, "# HELP beam_yamux_stream_window_bytes Effective yamux receive window in bytes.")
 	fmt.Fprintln(w, "# TYPE beam_yamux_stream_window_bytes gauge")

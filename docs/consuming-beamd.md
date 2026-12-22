@@ -122,6 +122,24 @@ worktree's API + web as `proj-ab12-api` and `proj-ab12-web`.
 
 ## 7. Tunnel cap
 
-The edge caps concurrent tunnels per token via `max_tunnels_per_token`
-(server config, default 25). If you expose many short-lived previews,
-`close` the ones you no longer need so you don't hit the cap.
+Each workspace may have a limited number of tunnels open at once, counted
+across all its clients. A hosted plan sets the number. A self-hosted edge uses
+`max_tunnels_per_token` (default 25). If you expose many short-lived previews,
+`close` the ones you no longer need so you don't hit the cap. Past it, `open`
+fails with an error that starts with `over_limit` and names the limit.
+
+## 8. When access ends
+
+If the API key is revoked, the workspace is paused, or the member is removed,
+the edge cuts the live tunnels in about 30 seconds on average, and within about
+two minutes in every case. Read it from
+`beamd status --json`:
+
+```json
+{ "accessProblem": "access to workspace \"acme\" ended: …" }
+```
+
+The field is there only while access is refused. The agent keeps checking back,
+up to five minutes apart, so the tunnels return by themselves if access does.
+After changing the key, run `beamd reload`. Don't restart the agent in a loop: a
+refused key stays refused.

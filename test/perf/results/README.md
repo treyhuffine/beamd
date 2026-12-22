@@ -22,6 +22,23 @@ TCP during analysis. This script/analyzer pair records and validates the G1
 workload one transport at a time; it is not by itself the bidirectional B4
 head-to-head qualification.
 
+## Edge capacity
+
+`scripts/perf-edge.sh` measures how many clients, requests and stalled visitors
+one edge can hold, on two throwaway virtual machines (macOS on Apple silicon).
+It appends one JSON object per run to `results.jsonl`: the settings, peak memory,
+CPU, latency, response codes and the edge's own refusal counters.
+
+```text
+scripts/perf-edge.sh build v0.0.11
+scripts/perf-edge.sh run -scenario noisy -transport quic -clients 3 -visitors 300
+EDGE_MIB=512 scripts/perf-edge.sh run -scenario slow -visitors 256 -size 1000000000
+```
+
+The scenarios are `idle`, `noisy`, `burst`, `download`, `upload`, `slow`,
+`storm` and `limits`. The settings for the hosted edge come from
+[`decision-2026-12-21-edge-capacity.md`](decision-2026-12-21-edge-capacity.md).
+
 ## B4 qualification
 
 Run the B4 suite only on a Linux host with network namespaces, `tc netem`

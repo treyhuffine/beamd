@@ -69,15 +69,13 @@ func TestRegisterReclaimsSubsetHostsWithoutGaugeDrift(t *testing.T) {
 		cfg: &config.Server{
 			BaseDomain: "base.test",
 			URLShape:   "hyphen",
-			// Cap of 1: the reconnect must reclaim the dead session's slot rather
-			// than be rejected with over_limit. Before the reclaim was moved ahead
-			// of the cap check, the dead session's still-counted name tripped this.
-			MaxTunnelsPerToken: 1,
 		},
 		routes:    make(map[string]*Route),
 		sessions:  make(map[*Session]struct{}),
 		metrics:   newMetrics(),
 		authSlots: make(chan struct{}, 2),
+
+		workspaceSessions: map[string]int{"acme": 2},
 		// hostnames nil → register derives the single default host for the slug.
 	}
 
@@ -93,19 +91,23 @@ func TestRegisterReclaimsSubsetHostsWithoutGaugeDrift(t *testing.T) {
 		aliasHost   = "api-acmealias.base.test" // a retained rename alias, since dropped
 	)
 
-	dead := &Session{
-		transport: deadTransport,
-		kind:      tunnel.KindYamux,
-		slug:      "acme",
-		names:     map[string]struct{}{"api": {}},
-		hosts:     map[string][]string{"api": {defaultHost, aliasHost}},
-	}
 	live := &Session{
-		transport: liveTransport,
-		kind:      tunnel.KindYamux,
-		slug:      "acme",
-		names:     map[string]struct{}{},
-		hosts:     map[string][]string{},
+		transport:    liveTransport,
+		kind:         tunnel.KindYamux,
+		slug:         "acme",
+		workspaceKey: "acme",
+		names:        map[string]struct{}{},
+		hosts:        map[string][]string{},
+	}
+	// The closed session no longer counts against the limit.
+	live.tunnelLimit.Store(1)
+	dead := &Session{
+		transport:    deadTransport,
+		kind:         tunnel.KindYamux,
+		slug:         "acme",
+		workspaceKey: "acme",
+		names:        map[string]struct{}{"api": {}},
+		hosts:        map[string][]string{"api": {defaultHost, aliasHost}},
 	}
 	// dropSession releases the authenticated-session lease held by the dead
 	// session. Seed exactly that lease so this focused registration regression
@@ -140,5 +142,42 @@ func TestRegisterReclaimsSubsetHostsWithoutGaugeDrift(t *testing.T) {
 	e.dropSession(dead)
 	if got := e.metrics.activeTunnels.Load(); got != 1 {
 		t.Fatalf("after dropSession: activeTunnels = %d, want 1 (one live tunnel)", got)
+	}
+}
+
+// Replay can arrive before dropSession removes the old routes. A client that
+// had two tunnels before a downgrade may restore only one under its new limit.
+func TestRegisterReplaysOnlyUpToDowngradedLimit(t *testing.T) {
+	e := &Edge{
+		cfg:      &config.Server{BaseDomain: "base.test", URLShape: "hyphen"},
+		routes:   make(map[string]*Route),
+		sessions: make(map[*Session]struct{}),
+		metrics:  newMetrics(),
+	}
+	connect := func(limit int64) *Session {
+		s := &Session{
+			transport: newRegisterTransport(), slug: "acme", workspaceKey: "id:team",
+			names: make(map[string]struct{}), hosts: make(map[string][]string),
+		}
+		s.tunnelLimit.Store(limit)
+		e.sessions[s] = struct{}{}
+		return s
+	}
+	old := connect(2)
+	for _, name := range []string{"api", "web"} {
+		if _, err := e.register(old, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = old.transport.CloseWithError(tunnel.CloseNormal, "reconnect")
+	current := connect(1)
+	if _, err := e.register(current, "api"); err != nil {
+		t.Fatalf("first replay: %v", err)
+	}
+	if _, err := e.register(current, "web"); err == nil || err.Code != "over_limit" {
+		t.Fatalf("second replay = %v, want over_limit", err)
+	}
+	if len(current.names) != 1 || e.routes["api-acme.base.test"].session != current {
+		t.Fatal("replay disturbed the admitted tunnel")
 	}
 }

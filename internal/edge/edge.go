@@ -38,6 +38,12 @@ import (
 const (
 	ALPNBeam               = "beam/1"
 	preauthHandshakeBudget = 5 * time.Second
+
+	// maxTLSHandshakes caps visitor and client TCP connections that are still
+	// in their TLS handshake. Past it, new connections are dropped without an
+	// answer, so it has to fit a page that opens hundreds at once. A handshake
+	// holds a few tens of kilobytes and is cut off after preAuthTimeout.
+	maxTLSHandshakes = 512
 )
 
 var errStaleRoute = errors.New("tunnel route changed during stream admission")
@@ -48,6 +54,7 @@ type quicListenFunc func(
 	string,
 	*tls.Config,
 	string,
+	int64,
 	func(error),
 ) (tunnel.Listener, io.Closer, error)
 
@@ -64,6 +71,7 @@ type Edge struct {
 	listenQUIC quicListenFunc
 
 	heartbeatTimeout time.Duration
+	recheckInterval  time.Duration
 
 	mu       sync.RWMutex
 	ln       net.Listener
@@ -93,7 +101,8 @@ type Edge struct {
 	tlsHandshakeSlots chan struct{}
 	preAuthSlots      chan struct{}
 	authSlots         chan struct{}
-	globalStreamSlots chan struct{}
+	workspaceSessions map[string]int // authenticated sessions by workspace, under lifecycleMu
+	streams           *streamGate
 
 	// traffic is the self-hosted bandwidth recorder (in-memory + persisted),
 	// powering /metrics and the usage webhook. trafficSinks holds any extra
@@ -128,17 +137,23 @@ type Edge struct {
 }
 
 type Session struct {
-	transport tunnel.Session
-	kind      tunnel.Kind
-	slug      string
-	control   tunnel.Stream
-	id        string
-	remote    string
-	handshake time.Duration
+	transport    tunnel.Session
+	kind         tunnel.Kind
+	slug         string
+	workspaceKey string // shared capacity across all slugs, fixed for the session
+	control      tunnel.Stream
+	id           string
+	remote       string
+	handshake    time.Duration
 
-	streamSlots   chan struct{}
-	activeStreams atomic.Int64
-	authRelease   sync.Once
+	streamCapacity int
+	streams        slotCount // owned by streamGate
+	activeStreams  atomic.Int64
+	authRelease    sync.Once
+
+	// tunnelLimit is how many tunnels the workspace may have open, as of the
+	// last credential check.
+	tunnelLimit atomic.Int64
 
 	streamLifecycleMu sync.Mutex
 	streamsClosing    bool
@@ -170,21 +185,10 @@ type streamLease struct {
 	once    sync.Once
 }
 
-func (e *Edge) acquireStreamLease(sess *Session) (*streamLease, error) {
-	select {
-	case e.globalStreamSlots <- struct{}{}:
-	default:
-		e.metrics.recordCapacityRejection("global_stream")
-		return nil, tunnel.ErrCapacity
+func (e *Edge) acquireStreamLease(ctx context.Context, sess *Session) (*streamLease, error) {
+	if err := e.streams.acquire(ctx, sess, e.shutdown); err != nil {
+		return nil, err
 	}
-	select {
-	case sess.streamSlots <- struct{}{}:
-	default:
-		<-e.globalStreamSlots
-		e.metrics.recordCapacityRejection("session_stream")
-		return nil, tunnel.ErrCapacity
-	}
-
 	sess.activeStreams.Add(1)
 	e.metrics.addStream(sess.kind, 1)
 	return &streamLease{edge: e, session: sess}, nil
@@ -192,10 +196,9 @@ func (e *Edge) acquireStreamLease(sess *Session) (*streamLease, error) {
 
 func (l *streamLease) release() {
 	l.once.Do(func() {
-		<-l.session.streamSlots
-		<-l.edge.globalStreamSlots
 		l.session.activeStreams.Add(-1)
 		l.edge.metrics.addStream(l.session.kind, -1)
+		l.edge.streams.release(l.session)
 	})
 }
 
@@ -264,6 +267,7 @@ func New(cfg *config.Server, version string, tokens auth.Store, certMgr certs.Ma
 	if cfg.RequestLog.IPMode == "off" {
 		capIP = false
 	}
+	edgeMetrics := newMetrics()
 	e := &Edge{
 		cfg:               cfg,
 		version:           version,
@@ -272,6 +276,7 @@ func New(cfg *config.Server, version string, tokens auth.Store, certMgr certs.Ma
 		configErr:         runtimeErr,
 		listenQUIC:        tunnel.ListenQUIC,
 		heartbeatTimeout:  60 * time.Second,
+		recheckInterval:   defaultRecheckInterval,
 		sessions:          make(map[*Session]struct{}),
 		routes:            make(map[string]*Route),
 		proxies:           make(map[string]*httputil.ReverseProxy),
@@ -279,23 +284,25 @@ func New(cfg *config.Server, version string, tokens auth.Store, certMgr certs.Ma
 		rawConns:          make(map[net.Conn]struct{}),
 		preauth:           make(map[tunnel.Session]struct{}),
 		hijacked:          make(map[net.Conn]struct{}),
-		tlsHandshakeSlots: make(chan struct{}, 128),
+		tlsHandshakeSlots: make(chan struct{}, maxTLSHandshakes),
 		preAuthSlots:      make(chan struct{}, safeChannelCapacity(cfg.MaxPreAuthSessions)),
 		authSlots:         make(chan struct{}, safeChannelCapacity(cfg.MaxSessionsTotal)),
-		globalStreamSlots: make(chan struct{}, safeChannelCapacity(cfg.MaxStreamsTotal)),
-		metrics:           newMetrics(),
-		traffic:           newTrafficStore(trafficPath(cfg)),
-		reqSink:           reqlog.NopSink{},
-		reqHeartbeat:      time.Duration(hbSec) * time.Second,
-		capPath:           capPath,
-		capClientIP:       capIP,
-		capUserAgent:      capUA,
-		capReferer:        capRef,
-		ipTruncate:        cfg.RequestLog.IPMode != "off",
-		hostnames:         newHostnamesClient(cfg.TokenStore),
-		firstSession:      make(chan struct{}),
-		shutdown:          make(chan struct{}),
-		shutdownDone:      make(chan struct{}),
+		workspaceSessions: make(map[string]int),
+		streams: newStreamGate(cfg.MaxStreamsTotal, cfg.MaxStreamsPerWorkspace,
+			time.Duration(cfg.StreamWaitMs)*time.Millisecond, edgeMetrics),
+		metrics:      edgeMetrics,
+		traffic:      newTrafficStore(trafficPath(cfg)),
+		reqSink:      reqlog.NopSink{},
+		reqHeartbeat: time.Duration(hbSec) * time.Second,
+		capPath:      capPath,
+		capClientIP:  capIP,
+		capUserAgent: capUA,
+		capReferer:   capRef,
+		ipTruncate:   cfg.RequestLog.IPMode != "off",
+		hostnames:    newHostnamesClient(cfg.TokenStore),
+		firstSession: make(chan struct{}),
+		shutdown:     make(chan struct{}),
+		shutdownDone: make(chan struct{}),
 	}
 	e.metrics.configure(cfg.MaxStreamsPerSession, cfg.MaxStreamsTotal, cfg.YamuxStreamWindowBytes)
 	// Gate on-demand DNS-01 wildcard issuance on hosts the edge actually serves,
@@ -445,7 +452,7 @@ func (e *Edge) Serve() error {
 		if listenQUIC == nil {
 			listenQUIC = tunnel.ListenQUIC
 		}
-		quicLn, quicIO, err = listenQUIC(e.cfg.ListenQUIC, quicTLS, e.cfg.DataDir, e.observeQUICAttempt)
+		quicLn, quicIO, err = listenQUIC(e.cfg.ListenQUIC, quicTLS, e.cfg.DataDir, e.cfg.QUICStreamWindowBytes, e.observeQUICAttempt)
 		if err != nil {
 			_ = ln.Close()
 			return fmt.Errorf("listen QUIC %s: %w", e.cfg.ListenQUIC, err)
@@ -503,6 +510,13 @@ func (e *Edge) Serve() error {
 		"listen_quic", e.cfg.ListenQUIC,
 		"transports", transports,
 		"yamux_stream_window_bytes", e.cfg.YamuxStreamWindowBytes,
+		"quic_stream_window_bytes", e.cfg.QUICStreamWindowBytes,
+		"max_sessions_total", e.cfg.MaxSessionsTotal,
+		"max_sessions_per_workspace", e.cfg.MaxSessionsPerWorkspace,
+		"max_streams_total", e.cfg.MaxStreamsTotal,
+		"max_streams_per_workspace", e.cfg.MaxStreamsPerWorkspace,
+		"max_streams_per_session", e.cfg.MaxStreamsPerSession,
+		"stream_wait_ms", e.cfg.StreamWaitMs,
 	)
 
 	var firstErr error
@@ -770,7 +784,7 @@ func (e *Edge) Shutdown(ctx context.Context) error {
 				defer notifyWG.Done()
 				writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 				defer cancel()
-				_ = s.sendShutdownContext(writeCtx, &proto.Error{
+				_ = s.sendFinalContext(writeCtx, &proto.Error{
 					Type: proto.TypeError, Code: proto.CodeShutdown, Message: "edge shutting down",
 				})
 			}(sess)
@@ -947,18 +961,43 @@ func (e *Edge) releasePreauth(transport tunnel.Session) {
 	<-e.preAuthSlots
 }
 
-func (e *Edge) acquireAuthenticated() bool {
+// errEdgeFull and errWorkspaceFull are the two ways a client with a good
+// credential can still find no room.
+var (
+	errEdgeFull      = errors.New("edge session capacity reached")
+	errWorkspaceFull = errors.New("workspace session capacity reached")
+)
+
+// acquireAuthenticated takes a session slot for a client in a workspace.
+// Release it with releaseAuthenticated.
+func (e *Edge) acquireAuthenticated(key string) error {
 	e.lifecycleMu.Lock()
 	defer e.lifecycleMu.Unlock()
 	if e.shuttingDown {
-		return false
+		return errShuttingDown
+	}
+	if e.workspaceSessions[key] >= e.cfg.MaxSessionsPerWorkspace {
+		e.metrics.recordCapacityRejection("workspace_session")
+		return errWorkspaceFull
 	}
 	select {
 	case e.authSlots <- struct{}{}:
-		return true
+		e.workspaceSessions[key]++
+		return nil
 	default:
 		e.metrics.recordCapacityRejection("authenticated_session")
-		return false
+		return errEdgeFull
+	}
+}
+
+func (e *Edge) releaseAuthenticated(key string) {
+	e.lifecycleMu.Lock()
+	defer e.lifecycleMu.Unlock()
+	<-e.authSlots
+	if e.workspaceSessions[key] > 1 {
+		e.workspaceSessions[key]--
+	} else {
+		delete(e.workspaceSessions, key)
 	}
 }
 
@@ -1035,28 +1074,39 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		return
 	}
 
-	slug, ok := e.tokens.Resolve(hello.Token, hello.Scope)
-	if !ok {
+	// reject answers the hello and closes with the same reason, because over
+	// QUIC the close can arrive without the message.
+	reject := func(code, message string, closeCode tunnel.ErrorCode) {
+		_ = proto.Write(control, &proto.Error{Type: proto.TypeError, Code: code, Message: message})
+		_ = transport.CloseWithError(closeCode, message)
+	}
+	grant, err := e.tokens.Resolve(context.Background(), hello.Token, hello.Scope)
+	if err != nil {
 		e.metrics.recordHandshakeError(transport.Kind(), "protocol")
-		msg := "invalid token"
-		if hello.Scope != "" {
-			msg = fmt.Sprintf("invalid token, or scope %q not available to this login", hello.Scope)
-		}
-		_ = proto.Write(control, &proto.Error{
-			Type: proto.TypeError, Code: proto.CodeBadToken, Message: msg,
-		})
-		_ = transport.CloseWithError(tunnel.CloseAuth, "authentication rejected")
+		reject(e.refusal(err, hello.Scope))
 		return
 	}
-	if !e.acquireAuthenticated() {
-		if e.isShuttingDown() {
-			_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
-			return
-		}
-		_ = proto.Write(control, &proto.Error{
-			Type: proto.TypeError, Code: proto.CodeOverLimit, Message: "authenticated session capacity reached",
-		})
-		_ = transport.CloseWithError(tunnel.CloseCapacity, "authenticated session capacity reached")
+	slug := grant.Slug
+	// Keep the requested slug for routing, display and access rechecks. Only
+	// capacity uses the stable ID. The prefix keeps IDs distinct from legacy
+	// slugs, which cannot contain a colon.
+	workspaceKey := slug
+	if grant.WorkspaceID != "" {
+		workspaceKey = "id:" + grant.WorkspaceID
+	}
+	switch err := e.acquireAuthenticated(workspaceKey); {
+	case err == nil:
+	case errors.Is(err, errWorkspaceFull):
+		reject(proto.CodeOverLimit, fmt.Sprintf(
+			"%s already has %d connected clients, its limit. Stop one, or open tunnels with \"beamd open -d\" so they share one connection",
+			workspaceName(slug), e.cfg.MaxSessionsPerWorkspace), tunnel.CloseCapacity)
+		return
+	case errors.Is(err, errEdgeFull):
+		reject(proto.CodeOverLimit,
+			"the edge has no room for another client right now. Try again in a minute", tunnel.CloseCapacity)
+		return
+	default:
+		_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
 		return
 	}
 
@@ -1064,28 +1114,30 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		Type: proto.TypeHelloOK, Slug: slug,
 		BaseDomain: e.cfg.BaseDomain, Shape: string(e.cfg.Shape()), ProtoVersion: proto.ProtoVersion,
 	}); err != nil {
-		<-e.authSlots
+		e.releaseAuthenticated(workspaceKey)
 		e.metrics.recordHandshakeError(transport.Kind(), "other")
 		_ = transport.CloseWithError(tunnel.CloseProtocol, "write hello_ok failed")
 		return
 	}
 	streamCapacity := effectiveSessionStreamCapacity(e.cfg.MaxStreamsPerSession, hello.MaxStreams)
 	sess := &Session{
-		transport:    transport,
-		kind:         transport.Kind(),
-		slug:         slug,
-		control:      control,
-		id:           reqlog.NewID(),
-		remote:       transport.RemoteAddr().String(),
-		handshake:    time.Since(handshakeStarted),
-		streamSlots:  make(chan struct{}, streamCapacity),
-		writeGate:    make(chan struct{}, 1),
-		names:        make(map[string]struct{}),
-		hosts:        make(map[string][]string),
-		lastActivity: time.Now(),
+		transport:      transport,
+		kind:           transport.Kind(),
+		slug:           slug,
+		workspaceKey:   workspaceKey,
+		control:        control,
+		id:             reqlog.NewID(),
+		remote:         transport.RemoteAddr().String(),
+		handshake:      time.Since(handshakeStarted),
+		streamCapacity: streamCapacity,
+		writeGate:      make(chan struct{}, 1),
+		names:          make(map[string]struct{}),
+		hosts:          make(map[string][]string),
+		lastActivity:   time.Now(),
 	}
+	e.setTunnelLimit(sess, grant)
 	if !e.promoteAuthenticated(transport, sess) {
-		<-e.authSlots
+		e.releaseAuthenticated(workspaceKey)
 		_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
 		return
 	}
@@ -1121,6 +1173,9 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 	}()
 	sess.startHelper(func() { e.heartbeatWatch(hbCtx, sess) })
 	sess.startHelper(func() { e.rejectUnexpectedStreams(sess) })
+	if rechecker, ok := e.tokens.(auth.Rechecker); ok {
+		sess.startHelper(func() { e.recheckAccess(hbCtx, rechecker, sess, hello.Token) })
+	}
 
 	for {
 		typ, line, err := proto.Read(br)
@@ -1233,7 +1288,7 @@ func (sess *Session) sendContext(ctx context.Context, msg any) error {
 	return sess.writeControlContext(ctx, msg, true)
 }
 
-func (sess *Session) sendShutdownContext(ctx context.Context, msg any) error {
+func (sess *Session) sendFinalContext(ctx context.Context, msg any) error {
 	return sess.writeControlContext(ctx, msg, false)
 }
 
@@ -1321,16 +1376,30 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 		}
 	}
 
-	// Reclaim each distinct dead tunnel we're displacing BEFORE the cap check and
-	// the overwrite: drop ALL of its remaining routes and clear its session
-	// bookkeeping now. This does two things: (1) the per-token cap below counts
-	// only genuinely-live tunnels, so a reconnect racing the dead session's
-	// dropSession isn't spuriously rejected with `over_limit`; (2) the dead
-	// session's pending dropSession finds nothing of its own to decrement, so it
-	// can't double-decrement activeTunnels for a tunnel we've already taken over
-	// (any of its hosts NOT in our new set — e.g. an alias dropped between two
-	// scope-hostnames fetches — would otherwise survive as a stale route and drift
-	// the gauge below the true live count).
+	// Count distinct names on live sessions only. A reconnect may race
+	// dropSession, but each replay must still fit the current plan. Check
+	// before touching old routes so a refusal leaves cleanup to dropSession.
+	if limit := int(sess.tunnelLimit.Load()); limit > 0 {
+		live := 0
+		for s := range e.sessions {
+			if s.workspaceKey == sess.workspaceKey && !s.transport.IsClosed() {
+				s.mu.Lock()
+				live += len(s.names)
+				s.mu.Unlock()
+			}
+		}
+		if live >= limit {
+			return "", &proto.Error{
+				Type: proto.TypeError, Code: proto.CodeOverLimit,
+				Message: fmt.Sprintf("%s has %d open tunnels and its limit is %d. Close one to open another",
+					workspaceName(sess.slug), live, limit),
+			}
+		}
+	}
+
+	// Evict every host of each displaced tunnel, including aliases that
+	// disappeared since it registered. This also keeps dropSession from
+	// decrementing the active tunnel gauge a second time.
 	for dk := range displaced {
 		for h, r := range e.routes {
 			if r.session == dk.sess && r.name == dk.name {
@@ -1342,25 +1411,6 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 		delete(dk.sess.names, dk.name)
 		delete(dk.sess.hosts, dk.name)
 		dk.sess.mu.Unlock()
-	}
-
-	// Per-token (per-slug) tunnel cap, counted as DISTINCT tunnels (not route
-	// entries — a tunnel now has several with multi-host). PRD §12.
-	if max := e.cfg.MaxTunnelsPerToken; max > 0 {
-		live := 0
-		for s := range e.sessions {
-			if s.slug == sess.slug {
-				s.mu.Lock()
-				live += len(s.names)
-				s.mu.Unlock()
-			}
-		}
-		if live >= max {
-			return "", &proto.Error{
-				Type: proto.TypeError, Code: proto.CodeOverLimit,
-				Message: fmt.Sprintf("max %d tunnels per token", max),
-			}
-		}
 	}
 
 	for _, h := range hosts {
@@ -1451,7 +1501,7 @@ func (e *Edge) dropSession(sess *Session) {
 	sess.waitHelpers()
 	sess.waitStreamWatchers()
 	sess.authRelease.Do(func() {
-		<-e.authSlots
+		e.releaseAuthenticated(sess.workspaceKey)
 		e.metrics.addSessionState(sess.kind, "authenticated", -1)
 	})
 	closeReason := classifySessionClose(sess.transport.CloseInfo())
@@ -1826,9 +1876,14 @@ func (e *Edge) proxyFor(host string) *httputil.ReverseProxy {
 			// the list is curated (an allowlist is impossible), so add to it if
 			// a tunneled app trusts another vendor header.
 			for _, h := range []string{
-				"Forwarded",                // RFC 7239
-				"Forwarded-For",            // legacy
-				"X-Forwarded",              // legacy
+				"Forwarded",     // RFC 7239
+				"Forwarded-For", // legacy
+				"X-Forwarded",   // legacy
+				// Not client IPs, but apps build redirects and links from these
+				// two. The edge sets neither: it always serves https on the
+				// public host, and adds no path prefix.
+				"X-Forwarded-Port",
+				"X-Forwarded-Prefix",
 				"X-Original-Forwarded-For", // some LBs
 				"X-Real-Ip",                // nginx convention
 				"Client-Ip",                // PHP HTTP_CLIENT_IP — checked BEFORE XFF by the common idiom
@@ -1872,6 +1927,11 @@ func (e *Edge) proxyFor(host string) *httputil.ReverseProxy {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
+			if errors.Is(err, errShuttingDown) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, `{"error":"edge shutting down"}`+"\n")
+				return
+			}
 			if errors.Is(err, tunnel.ErrCapacity) {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusServiceUnavailable)
@@ -1921,7 +1981,7 @@ func (e *Edge) openRouteStreamForRoute(
 		}
 	}()
 
-	lease, err := e.acquireStreamLease(route.session)
+	lease, err := e.acquireStreamLease(ctx, route.session)
 	if err != nil {
 		return nil, err
 	}

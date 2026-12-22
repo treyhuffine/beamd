@@ -85,13 +85,21 @@ otherwise their first `open` hangs on DNS resolution.
 Auth header: `Authorization: Bearer <BEAMD_AUTH_VERIFY_SECRET>` (same secret on
 the edge and here). Req: `{"token":"<bearer>"}`. Keep it cheap (one indexed
 query on a hashed token column).
-- **user session** → `{"kind":"session","user":"trey@…","scopes":[{"slug":"…","role":"…"}]}`
-- **API key** → `{"kind":"key","slug":"acme"}` (a bare `{"slug":"acme"}` is also accepted)
-- **reject** (unknown/revoked) → `{"slug":""}` or `404`/`401`
+- **user session** → `{"kind":"session","user":"trey@…","scopes":[{"slug":"…","role":"…","max_tunnels":25}]}`
+- **API key** → `{"kind":"key","slug":"acme","max_tunnels":25}` (a bare `{"slug":"acme"}` is also accepted)
+- **reject** (unknown/revoked/paused) → `200` with `{"slug":""}` or empty `scopes`
 
-The edge caches the result ~60s and authorizes the *requested* scope (the CLI
-sends it) against the set; a scope the session can't act in is rejected at
-connect. Anything non-2xx = transient → the edge denies and does not cache.
+Send `workspace_id` next to `max_tunnels` for every key and session scope.
+Use the same stable ID across a workspace's slugs, including rename aliases.
+Both fields are optional. The edge falls back to counting by slug when the ID
+is missing and to its configured limit (default 25) when the limit is missing.
+
+The edge authorizes the *requested* scope (the CLI sends it) against the set; a
+scope the session can't act in is rejected at connect. It asks again about once
+a minute for every connected client: a reject cuts the live tunnels, and a new
+`max_tunnels` applies without a reconnect. Anything but a `200`, including `401`
+and `404`, means "no answer": live tunnels stay up, and only new connections are
+refused. See [`hosted-mode.md`](hosted-mode.md) §2.1.
 
 ### 6. `POST /api/internal/requests` (called by each edge, batched)
 Batches of per-request events (`{"events":[…]}`) for billing + analytics. Auth

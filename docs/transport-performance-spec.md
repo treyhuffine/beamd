@@ -601,8 +601,9 @@ within five seconds. Set a five-second control-stream deadline and clear it
 after `hello_ok`. The yamux adapter closes its session if the context around
 `AcceptStream` expires. Release the pre-auth slot on every failure.
 
-After token and protocol validation, acquire one of eight authenticated
-session slots without waiting, then release the pre-auth slot. If none is
+After token and protocol validation, acquire an authenticated session slot
+(`max_sessions_total`, and `max_sessions_per_workspace` for its slug) without
+waiting, then release the pre-auth slot. If none is
 available, send the existing `over_limit` control error, close with
 `CloseCapacity`, and release the pre-auth slot. A successful session holds its
 authenticated slot until `Session.Done`.
@@ -1084,6 +1085,14 @@ agent and `beamd check`—must use the same resolver.
 
 ### 11.2 Part B server configuration
 
+> **Superseded (2026-12-21).** The capacity defaults, maximums and the fixed 1
+> GiB and 512 MiB window checks below shipped through v0.0.11. Limits are now
+> sized from the machine's memory, there are per-workspace limits, and a request
+> waits briefly for a stream slot. See "Capacity" in the
+> [README](../README.md#capacity) and
+> [`production-stream-capacity.md`](production-stream-capacity.md). Everything
+> else in this section still holds.
+
 Add to `internal/config.Server` only when Part B begins:
 
 ```go
@@ -1433,7 +1442,8 @@ Part B must implement:
   `kind: token` for pasted-token/self-hosted accounts without requiring a
   redundant persisted transport value, and re-login preserves an existing
   explicit transport pin;
-- `max_streams_total=256` is accepted and `257` is rejected;
+- a stream or session total whose windows don't fit the memory budget is
+  rejected, naming the settings to change;
 - QUIC and yamux adapters satisfy the same session contract;
 - QUIC `Close`, `CloseWrite`, `Abort`, deadlines, and addresses;
 - `CloseWrite -> Abort` escalation, `Abort` before/racing `Close`, `Abort`

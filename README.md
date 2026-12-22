@@ -370,10 +370,14 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `listen_https` | yes | Public ingress + ALPN-demuxed client control. `:443` in prod, `:8443` in dev |
 | `listen_quic` | defaults to the HTTPS host/port | QUIC tunnel UDP listener; ignored completely while QUIC is disabled |
 | `disable_quic` | defaults to true | Permanent compiled/self-hosted default and edge-wide QUIC kill switch. The hosted deployment explicitly sets false after its rollout gates pass. Disabled mode does not bind UDP or read QUIC keys |
-| `max_streams_per_session` | defaults to 64; maximum 128 | Concurrent data-stream ceiling per authenticated session; older agents remain negotiated at 64 |
-| `max_streams_total` | defaults to 128; maximum 256 | Edge-wide concurrent data-stream ceiling |
-| `max_pre_auth_sessions` | defaults to 32 | Tunnel sessions allowed to authenticate concurrently |
-| `max_sessions_total` | defaults to 8 | Authenticated tunnel-session ceiling |
+| `max_sessions_total` | defaults to 64 | Clients connected at once |
+| `max_sessions_per_workspace` | defaults to three quarters of the total (48) | Clients one workspace (slug) may have connected at once |
+| `max_streams_total` | defaults to 256 | Requests in flight at once across the edge. A WebSocket or a long download counts for as long as it is open |
+| `max_streams_per_workspace` | defaults to three quarters of the total (192) | Requests in flight at once for one workspace |
+| `max_streams_per_session` | defaults to 128, which is also the maximum | Requests in flight at once for one client. Agents older than 0.0.9 get 64 |
+| `stream_wait_ms` | defaults to 2000; maximum 30000 | How long a request waits for a free slot before it gets a 503. `-1` turns waiting off |
+| `max_pre_auth_sessions` | defaults to 32 | Clients that may be logging in at once |
+| `transport_memory_mb` | defaults to half of the machine's memory; at least 128 | Most memory the edge may use for data that slow visitors haven't taken yet. See [Capacity](#capacity) |
 | `acme_email` | yes | Contact address registered with Let's Encrypt |
 | `acme_ca` | no | ACME directory URL. Blank = LE prod. `off` = self-signed (dev only) |
 | `dns_provider` | yes | One of: `cloudflare`, `stub` (more on the way) |
@@ -381,15 +385,39 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `dns_zone` | no | Registered zone to write records in. Blank = auto-detect from `base_domain` (recommended). Set to skip the lookup, e.g. `dynami.sm` when `base_domain` is `tunnel.dynami.sm` |
 | `token_store` | yes | `file:<path>` (JSON `{token: slug}` map), or `memory:` for tests |
 | `data_dir` | defaults to `/var/lib/beamd` | Where beamd persists state — cert cache, ACME account, and per-tunnel bandwidth totals (`bandwidth.json`) |
-| `max_tunnels_per_token` | defaults to 25 | Cap on concurrent tunnels per developer |
+| `max_tunnels_per_token` | defaults to 25 | Tunnels one workspace (slug) may have open at once, across all its clients. A hosted control plane can send its own number per workspace, which wins |
 | `max_request_body_bytes` | defaults to 32 MiB (`33554432`) | Per-request public body cap; oversized requests get HTTP 413. Set `-1` to disable |
 | `preview_embed` | defaults to false | Strip `X-Frame-Options` + CSP `frame-ancestors` from tunnel responses so previews embed cross-origin in an iframe |
 
-The edge yamux receive window and stream ceilings share a 1 GiB maximum
-exposure budget. The defaults use 4 MiB × 128 streams (512 MiB); compatible
-maximums are 4 MiB × 256, 8 MiB × 128, or 16 MiB × 64. A mismatched
-configuration fails startup rather than silently exceeding the budget. These
-are concurrency/memory limits, not a bandwidth throttle.
+### Capacity
+
+The defaults fit a small server: 64 clients and 256 requests at once run in 512
+MB of memory. These limits are about concurrency and memory. None of them caps
+bandwidth.
+
+What uses memory is a visitor who reads slowly, because the edge holds what the
+app has already sent. `transport_memory_mb` bounds that: the edge sizes its
+receive windows so that even a stalled visitor in every slot stays inside it.
+Idle clients cost very little, about 0.2 MB each.
+
+A window is how much of one response can be on its way at a time. Every request
+gets the same one, however many clients are connected. Allowing twice as many
+requests at once halves it, which slows a single large download from a client
+far away. Measured with `transport_memory_mb: 2048` and 40 ms round trips:
+
+| `max_streams_total` | One download over QUIC | Over TCP |
+|---|---|---|
+| 512 | 42 MB/s | 23 MB/s |
+| 1024 | 25 MB/s | 12 MB/s |
+
+If the windows no longer fit in memory, the edge refuses to start and says which
+settings to change. The sizes are logged at startup as `quic_stream_window_bytes`
+(up to 16 MiB) and `yamux_stream_window_bytes` (TCP, up to 4 MiB). Setting
+`BEAMD_YAMUX_STREAM_WINDOW_BYTES` overrides the TCP one.
+
+`scripts/perf-edge.sh` measures an edge on a virtual machine of the size you
+choose. [`docs/production-stream-capacity.md`](docs/production-stream-capacity.md)
+has the numbers for 2 CPUs and 4 GB.
 
 ## DNS providers
 

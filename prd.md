@@ -119,7 +119,7 @@ Client → Server:
 Server → Client:
 - `hello_ok` `{ "type":"hello_ok", "slug":"turing", "base_domain":"beam.example.com" }`
 - `registered` `{ "type":"registered", "name":"api", "url":"https://api.turing.beam.example.com" }`
-- `error` `{ "type":"error", "code":"...", "message":"..." }` (codes: `bad_token`, `name_taken`, `invalid_name`, `over_limit`, `internal`)
+- `error` `{ "type":"error", "code":"...", "message":"..." }` (codes: `bad_token`, `auth_unavailable`, `access_ended`, `name_taken`, `invalid_name`, `over_limit`, `internal`)
 
 Rules:
 - `hello` must be first; reject the connection otherwise.
@@ -182,7 +182,7 @@ Admin command: `beamd provision-dev --slug turing` → ensures DNS records (`*.t
 ## 12. Security & abuse (MVP-level only)
 
 - Token → slug binding is the authorization boundary. A client can only register under its own slug. Enforce server-side; never trust client-sent slug.
-- Per-token concurrent tunnel cap (`max_tunnels_per_token`). Exceed → `over_limit`.
+- Per-workspace concurrent tunnel cap (`max_tunnels_per_token`, or `max_tunnels` from the control plane). Exceed → `over_limit`.
 - Agent HTTP API binds to a unix socket (mode `0600`) under the user's home dir; FS perms enforce single-user access. Same model for the MCP stdio transport (inherits the agent process's user). On Windows, named pipe with equivalent ACL.
 - Reasonable request body and header limits at the edge.
 - Bandwidth metering hooks: wrap the proxied copy in a counter per (slug, tunnel) and log it. Do not enforce quotas in v1, but the counter must exist (bandwidth egress is the real cost driver later; instrument now).

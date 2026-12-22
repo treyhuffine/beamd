@@ -37,6 +37,12 @@ const (
 	CodeOverLimit   = "over_limit"
 	CodeShutdown    = "shutdown"
 	CodeInternal    = "internal"
+	// CodeAccessEnded closes a live session whose credential stopped being
+	// good. Retrying soon won't help.
+	CodeAccessEnded = "access_ended"
+	// CodeAuthUnavailable refuses a hello the edge couldn't check. The token may
+	// be fine, so retrying is right.
+	CodeAuthUnavailable = "auth_unavailable"
 )
 
 type Hello struct {

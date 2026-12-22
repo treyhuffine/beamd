@@ -445,8 +445,8 @@ func TestRegister_PerSlugTunnelCapReturnsOverLimit(t *testing.T) {
 	}
 	if _, err := c.Register("c", port); err == nil {
 		t.Fatal("third register should have failed with over_limit")
-	} else if !strings.Contains(err.Error(), "over_limit") {
-		t.Errorf("err = %v, want over_limit", err)
+	} else if want := `over_limit: workspace "turing" has 2 open tunnels and its limit is 2. Close one to open another`; !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want %q", err, want)
 	}
 }
 
@@ -1499,6 +1499,9 @@ func TestProxy_ForgedForwardingHeadersScrubbed(t *testing.T) {
 	req.Header.Set("Client-IP", "9.9.9.9") // PHP HTTP_CLIENT_IP — checked BEFORE XFF
 	req.Header.Set("Proxy-Client-IP", "9.9.9.9")
 	req.Header.Set("X-Original-Forwarded-For", "9.9.9.9")
+	// Apps build redirects and links from these two.
+	req.Header.Set("X-Forwarded-Port", "9999")
+	req.Header.Set("X-Forwarded-Prefix", "/evil")
 	// A malicious client can name headers in Connection to try to delete the
 	// edge-set values; the Rewrite path must resist that.
 	req.Header.Set("Connection", "X-Forwarded-Proto")
@@ -1522,6 +1525,7 @@ func TestProxy_ForgedForwardingHeadersScrubbed(t *testing.T) {
 		"X-Real-Ip", "Forwarded", "True-Client-Ip", "Cf-Connecting-Ip",
 		"Fastly-Client-Ip", "X-Client-Ip", "X-Cluster-Client-Ip",
 		"Client-Ip", "Proxy-Client-Ip", "X-Original-Forwarded-For",
+		"X-Forwarded-Port", "X-Forwarded-Prefix",
 	} {
 		if got[h] != "" {
 			t.Errorf("%s should be stripped, backend saw %q", h, got[h])

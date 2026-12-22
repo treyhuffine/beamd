@@ -39,7 +39,7 @@ services:
 
     environment:
       - BEAMD_DNS_PROVIDER_CREDS=${BEAMD_DNS_PROVIDER_CREDS}
-      # Optional yamux per-stream receive window (bytes); default 4 MiB when unset.
+      # Optional TCP receive window per request (bytes); sized to fit memory when unset.
       # Key-only form: forwarded from /etc/beamd/.env when set, and left ABSENT
       # (not empty) when unset — a present-but-empty value is a fatal startup error.
       - BEAMD_YAMUX_STREAM_WINDOW_BYTES
@@ -47,10 +47,15 @@ services:
       # preserves YAML/default behavior when an override is absent.
       - BEAMD_LISTEN_QUIC
       - BEAMD_DISABLE_QUIC
-      - BEAMD_MAX_STREAMS_PER_SESSION
-      - BEAMD_MAX_STREAMS_TOTAL
-      - BEAMD_MAX_PRE_AUTH_SESSIONS
+      # Capacity. See /etc/beamd/.env and "Capacity" in the README.
       - BEAMD_MAX_SESSIONS_TOTAL
+      - BEAMD_MAX_SESSIONS_PER_WORKSPACE
+      - BEAMD_MAX_STREAMS_TOTAL
+      - BEAMD_MAX_STREAMS_PER_WORKSPACE
+      - BEAMD_MAX_STREAMS_PER_SESSION
+      - BEAMD_MAX_PRE_AUTH_SESSIONS
+      - BEAMD_STREAM_WAIT_MS
+      - BEAMD_TRANSPORT_MEMORY_MB
       # Recommended for the documented 2 GiB single-user host.
       - GOMEMLIMIT
 

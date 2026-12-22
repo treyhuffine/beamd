@@ -41,9 +41,19 @@ func validateYamuxWindow(n int64) error {
 // agent startup and thread the value into internal/tunnel; never read the
 // environment per session.
 func ResolveYamuxWindow() (int64, error) {
+	n, err := LookupYamuxWindow()
+	if err != nil || n != 0 {
+		return n, err
+	}
+	return DefaultYamuxStreamWindowBytes, nil
+}
+
+// LookupYamuxWindow is ResolveYamuxWindow without the default: it returns 0
+// when the variable is absent, which tells the edge to size the window itself.
+func LookupYamuxWindow() (int64, error) {
 	v, ok := os.LookupEnv(YamuxWindowEnvVar)
 	if !ok {
-		return DefaultYamuxStreamWindowBytes, nil
+		return 0, nil
 	}
 	// A present variable must be a valid in-range value; "" (present-empty),
 	// "0x10", trailing junk, and overflow all fail here via ParseInt.
