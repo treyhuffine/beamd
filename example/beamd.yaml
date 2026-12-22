@@ -19,11 +19,22 @@ listen_https: ":8443"
 listen_quic: ":8443"
 disable_quic: true
 
-# Admission limits bound memory/concurrency; they are not bandwidth limits.
-max_streams_per_session: 64
-max_streams_total: 128
-max_pre_auth_sessions: 32
-max_sessions_total: 8
+# How much the edge takes on at once. None of these limits bandwidth. The
+# defaults below fit a server with 512 MB of memory.
+max_sessions_total: 64             # clients connected
+max_streams_total: 256             # requests in flight, WebSockets included
+max_streams_per_session: 128       # requests in flight for one client
+max_pre_auth_sessions: 32          # clients logging in
+stream_wait_ms: 2000               # wait for a free slot before a 503; -1 = off
+
+# One workspace (slug) can't take everything. Defaults to three quarters of the
+# totals above.
+# max_sessions_per_workspace: 48
+# max_streams_per_workspace: 192
+
+# Most data, in MiB, to hold for visitors who read slowly. The process uses
+# about twice this at worst. Defaults to a quarter of this machine's memory.
+# transport_memory_mb: 512
 
 acme_email: ops@example.com
 # acme_ca:
@@ -51,11 +62,13 @@ token_store: "file:./tokens.json"
 # Production: /var/lib/beamd.
 data_dir: ./data
 
+# Tunnels one workspace (slug) may have open at once, across all its clients.
 max_tunnels_per_token: 25
 
-# The yamux per-stream receive window is NOT a YAML setting — it is process-wide
-# and set only via the BEAMD_YAMUX_STREAM_WINDOW_BYTES environment variable
-# (default 4 MiB) on both the edge and the agent. See example/.env.example.
+# The TCP receive window per request is NOT a YAML setting. The edge picks the
+# largest one up to 4 MiB that fits transport_memory_mb. To choose it yourself,
+# set the BEAMD_YAMUX_STREAM_WINDOW_BYTES environment variable. See
+# example/.env.example.
 
 # Strip iframe-blocking headers (X-Frame-Options, CSP frame-ancestors)
 # from tunnel responses so previews can be embedded cross-origin in a

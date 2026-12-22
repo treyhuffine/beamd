@@ -1,8 +1,9 @@
 # Production stream-capacity finding
 
-Status: 128-per-session / 256-global hosted edge rollout deployed on 2026-09-01
-with `v0.0.9` / `1b70557`; bounded waiting remains a separate follow-up from
-the incident.
+Status: 128 streams per client and 256 across the hosted edge since 2026-09-01
+(`v0.0.9` / `1b70557`). The next release adds bounded waiting, per-workspace
+limits and limits sized from memory. The settings proposed for the hosted edge
+are in [Hosted settings](#hosted-settings) and are not live yet.
 
 ## What happened
 
@@ -25,7 +26,7 @@ traffic shape, not a QUIC transport failure and not an application-generated
 
 ## Capacity was logical, not physical
 
-The deployed defaults were:
+The deployed defaults at the time were:
 
 - 64 concurrent data streams per authenticated agent session;
 - 128 concurrent data streams across the edge process;
@@ -44,9 +45,9 @@ During the incident the 2-vCPU, 4-GiB edge showed no host exhaustion:
 - there were no Beamd restarts, OOM kills, kernel stalls, or meaningful system
   load.
 
-The current admission path is non-blocking: if either stream semaphore is full,
-Beamd immediately returns 503. It does not wait for a request already in flight
-to finish.
+The admission path at the time was non-blocking: if either stream semaphore was
+full, Beamd immediately returned 503. It did not wait for a request already in
+flight to finish.
 
 ## Primary capacity change
 
@@ -66,38 +67,84 @@ negotiated `stream_capacity` when each session opens.
 
 Qualification must still cover the `flow-trey` burst shape, large request and
 response bodies, mixed-session fairness, capacity rejections, active streams,
-RSS, and request latency. A future per-session or per-tier reservation may be
-needed so one tenant cannot monopolize the 256 global slots.
+RSS, and request latency. (Done on 2026-12-21, see
+[`decision-2026-12-21-edge-capacity.md`](../test/perf/results/decision-2026-12-21-edge-capacity.md).
+Per-workspace limits now keep one tenant from taking every slot.)
 
 The hosted staging and production services set the larger values in the
 removable systemd drop-in
-`/etc/systemd/system/beamd.service.d/capacity.conf`. The compiled/self-hosted
-defaults remain 64 per session and 128 global. Rollback is to remove or restore
-that drop-in, run `systemctl daemon-reload`, and restart `beamd`.
+`/etc/systemd/system/beamd.service.d/capacity.conf`. Rollback is to remove or
+restore that drop-in, run `systemctl daemon-reload`, and restart `beamd`.
 
 The edge upgrade alone does not raise an existing old agent above 64. Upgrade
 the agent to `@beamd/cli@0.0.9` or newer and reload it; its next session-open
 log must show `stream_capacity=128`.
 
-## Bounded waiting is secondary resilience, not the capacity fix
+## Bounded waiting
 
-Add a small, bounded wait for a stream slot so synchronized bursts do not fail
-at the first instant the ceiling is occupied. This is standard backpressure,
-but it must not be used to disguise sustained under-capacity.
+A burst that arrives while every slot is taken now waits up to
+`stream_wait_ms` (2 seconds) for one to free up, instead of failing at once.
+This absorbs short bursts. It doesn't hide a real shortage: a request that is
+still waiting at the deadline gets the same 503 with `Retry-After` as before.
 
-Required properties:
+- The wait ends early if the visitor leaves, the client disconnects or the edge
+  shuts down.
+- As many requests may wait as may run, for each client, each workspace and the
+  edge. Past that, a request gets its 503 immediately.
+- A free slot goes to workspaces in turn, so a workspace with a long queue can't
+  hold up one with a single request.
+- Request bodies are not read while waiting.
+- `beam_transport_streams_waiting`, `beam_transport_stream_waits_total`,
+  `beam_transport_stream_wait_seconds_total` and
+  `beam_transport_capacity_rejections_total` show how often it happens and how
+  it ends.
 
-- wait only for a short configured deadline and honor visitor cancellation,
-  session closure, and edge shutdown;
-- bound the number of queued requests per session and globally;
-- preserve cross-session fairness rather than allowing one tenant to fill the
-  queue;
-- avoid unbounded request-body buffering while waiting;
-- emit queue-depth, wait-duration, timeout, and capacity-rejection metrics;
-- return a clear 503 with `Retry-After` when the queue is full or the deadline
-  expires.
+## Hosted settings
 
-The expected sequence is: raise the justified per-session capacity, add bounded
-waiting to absorb brief fan-out bursts, then use telemetry and stress tests to
-decide whether the global ceiling or application request fan-out also needs to
-change.
+Proposed on 2026-12-21, not live yet. The measurements behind them are in
+[`decision-2026-12-21-edge-capacity.md`](../test/perf/results/decision-2026-12-21-edge-capacity.md).
+
+`/etc/systemd/system/beamd.service.d/capacity.conf` becomes:
+
+```ini
+[Service]
+Environment=BEAMD_MAX_SESSIONS_TOTAL=200
+Environment=BEAMD_MAX_SESSIONS_PER_WORKSPACE=50
+Environment=BEAMD_MAX_STREAMS_TOTAL=512
+Environment=BEAMD_MAX_STREAMS_PER_WORKSPACE=256
+Environment=BEAMD_MAX_STREAMS_PER_SESSION=128
+Environment=BEAMD_MAX_PRE_AUTH_SESSIONS=128
+Environment=BEAMD_TRANSPORT_MEMORY_MB=2048
+```
+
+In `/etc/beamd/transport.env`, delete the `BEAMD_YAMUX_STREAM_WINDOW_BYTES` line
+and set `GOMEMLIMIT=2500MiB`. Leave `BEAMD_DISABLE_QUIC=false`. With the 4 MiB
+window still set, the edge refuses to start with these limits.
+
+`beamd.yaml` doesn't change.
+
+### Rolling out
+
+The new binary also starts with today's settings, so upgrade in two steps and
+check each one. Every restart drops the tunnels for a second or two while the
+clients reconnect.
+
+1. Copy the current binary, `capacity.conf` and `transport.env` aside.
+2. Install the new binary and restart. The `ready` log line shows the limits it
+   runs with.
+3. Change the two files, run `systemctl daemon-reload` and restart. The `ready`
+   line should now show `max_sessions_total=200`, `max_streams_total=512` and
+   `yamux_stream_window_bytes=2097152`.
+4. Watch `beam_transport_capacity_rejections_total`,
+   `beam_transport_stream_waits_total` and
+   `beam_credential_rechecks_total{result="unavailable"}`.
+
+### Rolling back
+
+To undo only the limits, restore the two files, run `systemctl daemon-reload` and
+restart.
+
+To undo the release, restore the two files **and** the old binary before
+restarting. Releases up to 0.0.11 refuse to start with more than 8 sessions or
+256 streams, so the old binary alone won't come up. Nothing in the data directory
+changes format, and clients need no change either way.

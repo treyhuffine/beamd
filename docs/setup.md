@@ -256,10 +256,11 @@ step 3:
 BEAMD_DNS_PROVIDER_CREDS=YOUR_CF_TOKEN
 ```
 
-Optional: the yamux per-stream receive window defaults to 4 MiB. On very high
-bandwidth-delay-product links you can raise it (bytes, `262144`–`16777216`) by
-also setting `BEAMD_YAMUX_STREAM_WINDOW_BYTES`. It is process-wide (there is no
-YAML equivalent); set the same variable for the agent on the developer side. A
+Optional: the edge picks the largest TCP receive window per request, up to 4
+MiB, that fits its memory (see [Capacity](../README.md#capacity)). For single
+large downloads over a long, fast link you can choose a bigger one (bytes,
+`262144`–`16777216`) with `BEAMD_YAMUX_STREAM_WINDOW_BYTES`. There is no YAML
+equivalent. The agent on the developer side has the same variable for uploads. A
 present but empty or out-of-range value is a fatal startup error. A changed edge
 value takes effect on the next edge restart; a changed agent value takes effect
 after `beamd reload` (which restarts the background agent).
@@ -653,7 +654,8 @@ Environment=BEAMD_DNS_PROVIDER_CREDS=YOUR_CF_TOKEN
 # QUIC is permanently default-off for self-hosted edges; explicitly set false
 # only when opting this edge into QUIC.
 Environment=BEAMD_DISABLE_QUIC=true
-# Optional: yamux per-stream receive window in bytes (default 4 MiB; 262144–16777216).
+# Optional: TCP receive window per request in bytes (262144–16777216). Unset, the
+# edge picks the largest one up to 4 MiB that fits its memory.
 # Environment=BEAMD_YAMUX_STREAM_WINDOW_BYTES=4194304
 ExecStart=/usr/local/bin/beamd serve --config /etc/beamd/beamd.yaml
 Restart=on-failure

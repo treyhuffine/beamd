@@ -53,8 +53,8 @@ the OSS happy path from [`setup.md`](setup.md).
                                                             └───────────────────────────┘
 ```
 
-Authoritative source of state is **your web app's Postgres**. Beamd caches token
-lookups for ~60s and otherwise holds no user data.
+Authoritative source of state is **your web app's Postgres**. Beamd checks each
+live credential about once a minute and otherwise holds no user data.
 
 **Control plane vs edges.** The host the CLI *logs in against* — the **control
 plane**, your dashboard/api domain, baked into the published CLI — is **not**
@@ -282,7 +282,7 @@ Four HTTP endpoints, all called by beamd. None are user-facing.
 
 | Endpoint | Caller | Purpose |
 |---|---|---|
-| `POST /api/internal/verify-token` | beamd, per session | Resolve a bearer credential to its scope(s) — a **set** for a user session, a single slug for an API key |
+| `POST /api/internal/verify-token` | beamd, when a client connects and about once a minute while it stays connected | Resolve a bearer credential to its scope(s) — a **set** for a user session, a single slug for an API key — and each one's tunnel limit |
 | `POST /api/device/code` | beamd CLI, once per login | Issue a device + user code |
 | `POST /api/device/token` | beamd CLI, polling | Return the **user session** once the user approves |
 | `POST /api/internal/requests` | beamd, batched | Receive per-request event batches for billing + analytics |
@@ -303,8 +303,8 @@ shape.
 ### 2.1 `POST /api/internal/verify-token`
 
 Wire contract is defined in [`internal/auth/http_store.go`](../internal/auth/http_store.go).
-This is the **hot path** — called by beamd whenever a client
-connects (or its 60s cache misses). Keep it cheap: a single indexed
+This is the **hot path** — called by beamd whenever a client connects and
+about once a minute while it stays connected. Keep it cheap: a single indexed
 query on a hashed token column.
 
 **Request:**
@@ -326,8 +326,8 @@ scope set):
   "kind":   "session",
   "user":   "trey@example.com",
   "scopes": [
-    {"slug": "trey", "role": "owner"},
-    {"slug": "acme", "role": "member"}
+    {"slug": "trey", "role": "owner", "max_tunnels": 25},
+    {"slug": "acme", "role": "member", "max_tunnels": 1000}
   ]
 }
 ```
@@ -340,19 +340,28 @@ connect (the user was removed, or never a member).
 
 ```
 200 OK
-{"kind": "key", "slug": "acme"}
+{"kind": "key", "slug": "acme", "max_tunnels": 1000}
 ```
 
 A bare `{"slug": "acme"}` with no `kind` is still accepted and treated as a
 single-scope key, so the pre-session contract (and the OSS FileStore shape)
 keeps working unchanged.
 
-**Response (unknown or revoked credential):**
+**`max_tunnels`** is optional: a positive integer, how many tunnels that
+workspace may have open at once. The control plane decides the number and the
+edge enforces it, counting every client the workspace has connected. Without it
+the edge uses its own `max_tunnels_per_token` (default 25). For a plan sold as
+unlimited, send a high safety limit.
+
+**Response (unknown or revoked credential, or a paused workspace):**
 
 ```
 200 OK
-{"slug": ""}        # empty slug, empty scopes, or 404 — all mean "reject"
+{"slug": ""}        # or {"kind": "session", "scopes": []}
 ```
+
+This is the only way to say no. It has to be a `200`, because it also cuts
+tunnels that are already open (see [Live tunnels](#live-tunnels) below).
 
 > **Empty slug means reject, *not* flat.** Self-hosted beamd treats a
 > `{token: ""}` file entry as a valid **flat** tunnel (`<name>.<base>`); the
@@ -362,25 +371,47 @@ keeps working unchanged.
 > "no-namespace" lane (design notes above) still carries a non-empty reserved
 > scope like `tunnel`.
 
-**Response (bad shared secret or transient error):**
+**No answer (bad shared secret, wrong URL, or an outage):**
 
 ```
-401 / 500 / network error
+401 / 404 / 5xx / a timeout / a body that isn't one of the shapes above
 ```
 
-Beamd treats anything non-2xx as a transient failure: the result is
-**not** cached, and validation fails closed (deny). So make sure your
-endpoint is genuinely healthy when it's healthy — don't 500 on benign
-errors.
+None of these says anything about the credential, so Beamd doesn't cache them.
+A **new** connection is refused with `auth_unavailable` and the client keeps
+retrying. Tunnels that are **already open stay up**, for as long as the outage
+lasts.
 
 **Shared secret.** Set `BEAMD_AUTH_VERIFY_SECRET=<long random>` on
 beamd and the same value on your web app. Reject calls without
 matching `Authorization: Bearer ...`.
 
-**Cache implications.** Beamd caches positive results for 60s,
-negatives for 5s. A revoked token may keep working for up to ~60s
-after revocation. Tune `defaultHTTPStoreTTL` if you need tighter
-revocation latency.
+#### Live tunnels
+
+The edge asks again about once a minute for every connected client, at a random
+point in the minute so the calls spread out. That costs your endpoint one call
+per connected client per minute.
+
+| The answer | What the edge does |
+|---|---|
+| Still good | Keeps the tunnels and applies `max_tunnels` if it changed |
+| `max_tunnels` went up | The client can open more right away, without reconnecting |
+| `max_tunnels` went down | Refuses new tunnels over the limit. Tunnels already open stay open until the client reconnects, and then only as many as the limit come back |
+| Empty slug, empty scopes, or this workspace missing from `scopes` | Cuts the client's tunnels and tells it why |
+| No answer | Keeps the tunnels and asks again next minute |
+
+So revoking a key, pausing a workspace or removing a member ends its live
+tunnels in about 30 seconds on average and about 70 seconds at most. A key whose
+workspace was renamed stays connected under its old address until the client
+reconnects.
+
+The client prints that access ended, names the workspace, and points to the
+dashboard. It then checks back at most every five minutes instead of retrying in
+a tight loop, so unpausing a workspace brings its tunnels back by itself.
+
+New connections use a cache: 60 seconds for a yes, 5 seconds for a no. The
+minute check skips it, and a no from that check replaces a cached yes, so a
+client that was cut can't get back in on it.
 
 **Drizzle sketch:**
 
@@ -393,12 +424,16 @@ export async function verifyToken(rawToken: string) {
     where: and(eq(apiTokens.tokenHash, hashed), isNull(apiTokens.revokedAt)),
     with: { workspace: true },
   });
-  if (key) return { kind: "key", slug: key.workspace.slug };
+  if (key) {
+    const { slug, plan } = key.workspace;
+    return { kind: "key", slug, max_tunnels: maxTunnelsFor(plan) };
+  }
 
   // 2. User session → the user's whole scope set (personal + every team).
   const session = await verifySessionToken(rawToken); // better-auth
   if (session) {
-    const scopes = await scopesForUser(session.userId); // personal + memberships
+    // personal + memberships, each { slug, role, max_tunnels }
+    const scopes = await scopesForUser(session.userId);
     return { kind: "session", user: session.email, scopes };
   }
 

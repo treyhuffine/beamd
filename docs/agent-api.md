@@ -55,7 +55,8 @@ Response `200`:
 }
 ```
 Errors: `400` (bad JSON / port out of range), `502` (edge rejected the
-register, e.g. `name_taken` or `over_limit`). See the error shape below.
+register, e.g. `name_taken` or `over_limit`, or access to the workspace ended).
+See the error shape below.
 
 ### `POST /close`
 Tear down a tunnel by name. Idempotent. This is what `beamd close <name>`
@@ -106,6 +107,19 @@ for the current agent process. When present, `lastFallbackReason` is one of
 `network`, `timeout`, or `handshake`; `lastCloseReason` is a fixed diagnostic
 category rather than a raw error. Do not build automation around log text when
 these fields are available.
+
+`accessProblem` is present only while the edge refuses this login or key, for
+example after it was revoked or the workspace was paused. It is a sentence for
+people that says why and where to look:
+
+```json
+{
+  "accessProblem": "access to workspace \"acme\" ended: the API key or login was revoked, the workspace is paused, or your access was removed. Check https://www.beamd.ai/dashboard"
+}
+```
+
+The agent keeps checking back, up to five minutes apart, and the field goes away
+when access returns.
 
 ## Error shape
 

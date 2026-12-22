@@ -138,7 +138,11 @@ Never print, log or commit an API key.
   the listed port and scope, check host restrictions and connection
   status, then retry the public page. Leave unrelated tunnels alone.
 - `beamd status --json` shows the account, workspace, background agent and
-  connection state.
+  connection state. If it has `accessProblem`, the key or login was revoked, the
+  workspace is paused, or access was removed. Tell the user what it says instead
+  of retrying: the agent reconnects by itself once access is back.
+- An error that starts with `over_limit` names the limit. Close tunnels you
+  opened and no longer need, or ask the user which to close.
 - After a new `beamd login`, `beamd reload` restarts the background agent with
   the fresh credentials. It drops detached tunnels, so reopen them afterwards.
 

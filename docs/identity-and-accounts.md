@@ -210,10 +210,12 @@ To support "one login, many orgs," `verify-token` distinguishes the credential
 kinds and, for a user session, returns the **scope set** rather than a single
 slug. Full wire contract in [`hosted-mode.md`](hosted-mode.md) §2.1:
 
-- user session → `{ kind: "session", user, scopes: [{slug, role}, …] }`
-- API key → `{ kind: "key", slug }`
+- user session → `{ kind: "session", user, scopes: [{slug, role, max_tunnels?}, …] }`
+- API key → `{ kind: "key", slug, max_tunnels? }`
 - (OSS FileStore is unchanged — a single slug, like an API key.)
 
-The edge caches the answer (~60s) and, on tunnel register, authorizes the
-*requested* scope against the set. Picking a scope you've been removed from is
-rejected at connect with an actionable message, not silently misrouted.
+The edge authorizes the *requested* scope against the set when a client
+connects. Picking a scope you've been removed from is rejected with an
+actionable message, not silently misrouted. It asks again about once a minute
+while the client is connected, so losing access also ends tunnels that are
+already open.
