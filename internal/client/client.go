@@ -749,7 +749,11 @@ func (c *Client) negotiateCandidate(
 		Scope:        c.opts.Scope,
 		MaxStreams:   maxStreamHandlers,
 		ProtoVersion: proto.ProtoVersion,
-	}); err != nil {
+	}); err != nil && !transport.IsClosed() {
+		// An edge that refuses the hello closes right after answering, and over
+		// TCP that close can fail this write although the hello got through. So
+		// on a closed session, read on: a waiting answer says why, and without
+		// one the read fails at once.
 		failure := classifyAvailabilityFailure(ctx, fmt.Errorf("send hello: %w", err))
 		return nil, proto.HelloOK{}, failCandidate(candidate, failure)
 	}

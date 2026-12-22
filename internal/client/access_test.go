@@ -2,6 +2,9 @@ package client
 
 import (
 	"bufio"
+	"context"
+	"errors"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -103,6 +106,72 @@ func TestRefusedReconnectsSlowDown(t *testing.T) {
 	refusing.Store(false)
 	if got := seen.wait(t, 2); len(got) != 2 || got[1] != "" {
 		t.Errorf("reported %q, want one problem and then its end", got)
+	}
+}
+
+// lateWriteSession reports every write as failed once the edge has closed, as
+// yamux can when the close arrives before the writer hears that it succeeded.
+type lateWriteSession struct{ tunnel.Session }
+
+func (s lateWriteSession) OpenStream(ctx context.Context) (tunnel.Stream, error) {
+	stream, err := s.Session.OpenStream(ctx)
+	return lateWriteStream{Stream: stream, done: s.Done()}, err
+}
+
+type lateWriteStream struct {
+	tunnel.Stream
+	done <-chan struct{}
+}
+
+func (s lateWriteStream) Write(p []byte) (int, error) {
+	if _, err := s.Stream.Write(p); err != nil {
+		return 0, err
+	}
+	<-s.done
+	return 0, tunnel.ErrSessionClosed
+}
+
+func TestRefusalSurvivesCloseDuringHello(t *testing.T) {
+	refusal := &proto.Error{Type: proto.TypeError, Code: proto.CodeOverLimit, Message: "too many clients"}
+	for _, tc := range []struct {
+		name   string
+		answer bool
+	}{{"answered", true}, {"closed without an answer", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			clientConn, edgeConn := net.Pipe()
+			transport, err := tunnel.NewYamuxClient(clientConn, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edge, err := tunnel.NewYamuxServer(edgeConn, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				defer func() { _ = edge.CloseWithError(tunnel.CloseCapacity, "") }()
+				control, err := edge.AcceptStream(ctx)
+				if err != nil {
+					return
+				}
+				if _, _, err := proto.Read(bufio.NewReader(control)); err == nil && tc.answer {
+					_ = proto.Write(control, refusal)
+				}
+			}()
+
+			_, _, err = (&Client{}).negotiateCandidate(ctx, lateWriteSession{transport})
+			if err == nil || ctx.Err() != nil {
+				t.Fatalf("negotiateCandidate = %v (context: %v), want a prompt failure", err, ctx.Err())
+			}
+			var rejection *helloRejection
+			if got := errors.As(err, &rejection); got != tc.answer {
+				t.Fatalf("negotiateCandidate = %v, want a refusal: %v", err, tc.answer)
+			}
+			if tc.answer && (rejection.code != refusal.Code || rejection.message != refusal.Message) {
+				t.Errorf("rejection = %+v, want %+v", rejection, refusal)
+			}
+		})
 	}
 }
 

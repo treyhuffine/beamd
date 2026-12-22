@@ -69,6 +69,8 @@ All notable changes to beamd are documented here. The format is based on
   stopped reading a large download could use up a client's whole receive window,
   and every other visitor of that client got a 502. One request may now hold at
   most an eighth of it.
+- Over TCP, a refused client could sometimes report a closed session instead of
+  the edge's reason. It now shows the reason.
 - The edge accepts 512 TLS handshakes at a time (was 128), so a page that opens
   hundreds of connections at once is no longer cut short.
 - **TCP fallback correctness:** restore yamux's five-minute graceful-close
