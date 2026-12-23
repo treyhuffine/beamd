@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -319,6 +320,9 @@ type responseRecorder struct {
 	// ordinary handler must still emit its one terminal event.
 	wrapHijack   func(net.Conn) (net.Conn, bool)
 	hijackedConn net.Conn
+	// openEnded, if set, is called when the response turns out to be one that
+	// stays open until somebody leaves: an event stream or an upgrade.
+	openEnded func()
 }
 
 func (rr *responseRecorder) WriteHeader(status int) {
@@ -330,6 +334,9 @@ func (rr *responseRecorder) WriteHeader(status int) {
 	}
 	rr.status = status
 	rr.headerWritten = true
+	if rr.openEnded != nil && strings.HasPrefix(rr.Header().Get("Content-Type"), "text/event-stream") {
+		rr.openEnded()
+	}
 	rr.ResponseWriter.WriteHeader(status)
 }
 
@@ -354,6 +361,9 @@ func (rr *responseRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		conn, tracked = rr.wrapHijack(conn)
 		if tracked {
 			rr.hijackedConn = conn
+			if rr.openEnded != nil {
+				rr.openEnded()
+			}
 		}
 	}
 	return conn, brw, err

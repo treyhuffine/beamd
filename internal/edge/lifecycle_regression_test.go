@@ -360,6 +360,7 @@ func newLifecycleTestEdge() *Edge {
 		reqSink:           reqlog.NopSink{},
 		reqHeartbeat:      time.Hour,
 		firstSession:      make(chan struct{}),
+		draining:          make(chan struct{}),
 		shutdown:          make(chan struct{}),
 		shutdownDone:      make(chan struct{}),
 	}
@@ -745,7 +746,7 @@ func TestQueuedAcceptResultsAreClosedDuringShutdown(t *testing.T) {
 		e.acceptWG.Add(1)
 		go e.acceptTCP(listener, &tls.Config{}, results)
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := e.Shutdown(ctx); err != nil {
 			t.Fatalf("Shutdown: %v", err)

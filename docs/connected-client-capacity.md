@@ -63,7 +63,8 @@ its CLI does not apply these settings. Before changing the server:
    `/etc/beamd/transport.env` unchanged (`BEAMD_DISABLE_QUIC=false`,
    `GOMEMLIMIT=2500MiB`). Do not set a manual yamux window.
 3. Run `sudo systemctl daemon-reload`, then `sudo systemctl restart beamd`.
-   Every tunnel briefly disconnects while clients reconnect.
+   Every tunnel briefly disconnects while clients reconnect. With the socket
+   unit from [restarts.md](restarts.md), visitors wait instead of getting errors.
 4. Check `systemctl is-active beamd` and the `ready` log: clients 1000/250,
    streams 1024/256, `yamux_stream_window_bytes=1048576`,
    `quic_stream_window_bytes=1398101`. Check client/route recovery and an

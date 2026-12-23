@@ -116,6 +116,7 @@ func TestShutdownJoinsStreamTrafficBeforeFinalFlush(t *testing.T) {
 		hijacked:     make(map[net.Conn]struct{}),
 		metrics:      newMetrics(),
 		traffic:      newTrafficStore(path),
+		draining:     make(chan struct{}),
 		shutdown:     make(chan struct{}),
 		shutdownDone: make(chan struct{}),
 	}
