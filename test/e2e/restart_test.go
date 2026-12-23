@@ -163,7 +163,8 @@ func TestRestart_VisitorsWaitInsteadOfFailing(t *testing.T) {
 	openEventStream(t, edge.addr, host)
 
 	// Visitors who keep coming: with a new connection every time, and with one
-	// they reuse, over HTTP/1.1 and HTTP/2.
+	// they reuse, over HTTP/1.1 and HTTP/2. The far away ones have connected
+	// but their request is still on its way when the restart begins.
 	var (
 		served   atomic.Int64
 		slowest  atomic.Int64
@@ -175,14 +176,26 @@ func TestRestart_VisitorsWaitInsteadOfFailing(t *testing.T) {
 		name      string
 		protocol  string
 		keepAlive bool
+		farAway   bool
 	}{
-		{"new http/1.1 connection", "http/1.1", false},
-		{"new http/1.1 connection", "http/1.1", false},
-		{"new h2 connection", "h2", false},
-		{"open http/1.1 connection", "http/1.1", true},
-		{"open h2 connection", "h2", true},
+		{"new http/1.1 connection", "http/1.1", false, false},
+		{"new http/1.1 connection", "http/1.1", false, false},
+		{"new h2 connection", "h2", false, false},
+		{"open http/1.1 connection", "http/1.1", true, false},
+		{"open h2 connection", "h2", true, false},
+		{"far away http/1.1 connection", "http/1.1", false, true},
+		{"far away http/1.1 connection", "http/1.1", false, true},
+		{"far away h2 connection", "h2", false, true},
 	} {
 		hc := visitor(edge.addr, host, v.protocol, v.keepAlive)
+		if v.farAway {
+			transport := hc.Transport.(*http.Transport)
+			transport.DialTLSContext = func(context.Context, string, string) (net.Conn, error) {
+				conn, err := tls.Dial("tcp", edge.addr, transport.TLSClientConfig)
+				time.Sleep(100 * time.Millisecond)
+				return conn, err
+			}
+		}
 		visitors.Add(1)
 		go func() {
 			defer visitors.Done()

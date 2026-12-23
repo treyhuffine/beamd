@@ -81,7 +81,7 @@ type Edge struct {
 	sessions map[*Session]struct{}
 	routes   map[string]*Route // hostname → route
 	proxies  map[string]*httputil.ReverseProxy
-	pubSrvs  map[*http.Server]struct{} // per-public-conn HTTP servers, tracked so Shutdown can drain them
+	pubSrvs  map[*http.Server]*atomic.Bool // one HTTP server per visitor connection, and whether it has had a request
 	metrics  *metrics
 
 	// lifecycleMu serializes listener/session admission and WaitGroup.Add with
@@ -287,7 +287,7 @@ func New(cfg *config.Server, version string, tokens auth.Store, certMgr certs.Ma
 		sessions:          make(map[*Session]struct{}),
 		routes:            make(map[string]*Route),
 		proxies:           make(map[string]*httputil.ReverseProxy),
-		pubSrvs:           make(map[*http.Server]struct{}),
+		pubSrvs:           make(map[*http.Server]*atomic.Bool),
 		rawConns:          make(map[net.Conn]struct{}),
 		preauth:           make(map[tunnel.Session]struct{}),
 		hijacked:          make(map[net.Conn]struct{}),
@@ -746,8 +746,8 @@ const (
 	// Everybody else's links wait along with them, so keep it short.
 	visitorDrain = 5 * time.Second
 	// visitorQuiet is how long no request may be open before the drain is over.
-	// It covers a connection accepted just before the listeners closed, which
-	// has yet to send its request, and the last bytes of a response.
+	// It covers visitors who connected just before the listeners closed and
+	// whose request is still on its way, and the last bytes of a response.
 	visitorQuiet = 250 * time.Millisecond
 	// handshakeDrain is how long unfinished TLS handshakes count. Port scanners
 	// leave some hanging at any time.
@@ -757,16 +757,17 @@ const (
 // drainVisitors lets requests in progress finish while their tunnels are still
 // up. WebSockets and event streams don't count: they never finish by
 // themselves, and browsers reconnect them.
-func (e *Edge) drainVisitors(ctx context.Context, srvs []*http.Server) {
+func (e *Edge) drainVisitors(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, visitorDrain)
 	var closing sync.WaitGroup
 	defer func() {
 		cancel()
 		closing.Wait()
 	}()
-	for _, srv := range srvs {
+	for _, srv := range e.publicServers(true) {
 		// Closes connections that are idle, and the others after their
-		// response.
+		// response. One that hasn't had a request yet would be closed without
+		// an answer, so leave it out: responseRecorder closes it afterwards.
 		closing.Add(1)
 		go func() {
 			defer closing.Done()
@@ -793,12 +794,16 @@ func (e *Edge) drainVisitors(ctx context.Context, srvs []*http.Server) {
 	}
 }
 
-func (e *Edge) publicServers() []*http.Server {
+// publicServers returns the servers of the visitors connected now, or only of
+// those who have sent a request already.
+func (e *Edge) publicServers(hadRequest bool) []*http.Server {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	srvs := make([]*http.Server, 0, len(e.pubSrvs))
-	for srv := range e.pubSrvs {
-		srvs = append(srvs, srv)
+	for srv, had := range e.pubSrvs {
+		if !hadRequest || had.Load() {
+			srvs = append(srvs, srv)
+		}
 	}
 	return srvs
 }
@@ -837,18 +842,19 @@ func (e *Edge) Shutdown(ctx context.Context) error {
 		e.metrics.setListener(tunnel.KindYamux, false)
 		e.metrics.setListener(tunnel.KindQUIC, false)
 
+		// Shut down servers leave the map, so remember them for the end.
+		srvs := e.publicServers(false)
+		e.drainVisitors(ctx)
 		if err := e.returning.save(e.RouteHosts()); err != nil {
 			slog.Warn("could not save the open links for the next start", "err", err.Error())
 		}
-		srvs := e.publicServers()
-		e.drainVisitors(ctx, srvs)
 
 		e.lifecycleMu.Lock()
 		e.shuttingDown = true
 		close(e.shutdown)
 		// Whatever connected while draining joins what was there before. A
 		// connection in both is closed twice, which is harmless.
-		srvs = append(srvs, e.publicServers()...)
+		srvs = append(srvs, e.publicServers(false)...)
 		for conn := range e.rawConns {
 			rawConns = append(rawConns, conn)
 		}
@@ -1655,8 +1661,12 @@ func (e *Edge) heartbeatWatch(ctx context.Context, sess *Session) {
 
 func (e *Edge) handlePublic(c net.Conn) {
 	listener := &singleConnListener{conn: c}
+	hadRequest := &atomic.Bool{}
 	srv := &http.Server{
-		Handler:        http.HandlerFunc(e.handler),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hadRequest.Store(true)
+			e.handler(w, r)
+		}),
 		MaxHeaderBytes: 1 << 20, // 1 MiB
 		// Slow-loris guard: a peer must finish request headers promptly and
 		// can't hold an idle keep-alive conn forever. Deliberately NO
@@ -1683,11 +1693,8 @@ func (e *Edge) handlePublic(c net.Conn) {
 		return
 	}
 	e.mu.Lock()
-	e.pubSrvs[srv] = struct{}{}
+	e.pubSrvs[srv] = hadRequest
 	e.mu.Unlock()
-	if e.isDraining() {
-		srv.SetKeepAlivesEnabled(false) // answer what it came for, then close
-	}
 	e.lifecycleMu.Unlock()
 	defer func() {
 		e.mu.Lock()
@@ -1745,7 +1752,7 @@ func (e *Edge) handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rr := &responseRecorder{ResponseWriter: w, openEnded: finishRequest}
+	rr := &responseRecorder{ResponseWriter: w, openEnded: finishRequest, lastResponse: e.isDraining}
 	start := time.Now()
 	var finishOrdinaryProxy func()
 	aborted := false
@@ -1786,7 +1793,11 @@ func (e *Edge) handler(w http.ResponseWriter, r *http.Request) {
 	declaredBodyTooLarge := e.cfg.MaxRequestBodyBytes > 0 &&
 		r.ContentLength > e.cfg.MaxRequestBodyBytes
 
-	if route == nil {
+	if route == nil && e.isDraining() && e.returning.expects(host) {
+		// Restarted again while this visitor was waiting.
+		rr.Header().Set("Retry-After", "1")
+		http.Error(rr, "the server is restarting, try again in a moment", http.StatusServiceUnavailable)
+	} else if route == nil {
 		http.Error(rr, "no route for host "+host, http.StatusNotFound)
 	} else if declaredBodyTooLarge {
 		// Reject a known oversized request before opening a tunnel stream. The

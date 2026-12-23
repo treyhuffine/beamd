@@ -43,7 +43,7 @@ func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 		t.Fatalf("list = %+v, %v", items, err)
 	}
 
-	if removed, err := CloseAny(ctx, agent, "other", ""); removed || err != nil {
+	if removed, err := CloseAny(ctx, agent, "other", "", ""); removed || err != nil {
 		t.Errorf("closing another name: %v, %v", removed, err)
 	}
 	select {
@@ -51,7 +51,7 @@ func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 		t.Fatal("closed by somebody else's name")
 	default:
 	}
-	if removed, err := CloseAny(ctx, agent, "app", ""); !removed || err != nil {
+	if removed, err := CloseAny(ctx, agent, "app", "", ""); !removed || err != nil {
 		t.Fatalf("close: %v, %v", removed, err)
 	}
 	if open {
@@ -108,14 +108,21 @@ func TestCloseAsksWhichOrganization(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := CloseAny(ctx, agent, "api", ""); err == nil || len(closed) != 0 {
+	if _, err := CloseAny(ctx, agent, "api", "", ""); err == nil || len(closed) != 0 {
 		t.Fatalf("closed %v without knowing which, err %v", closed, err)
 	}
-	if removed, err := CloseAny(ctx, agent, "api", "umbrella"); !removed || err != nil {
+	// Naming an organization that doesn't have it closes nothing.
+	if removed, err := CloseAny(ctx, agent, "api", "initech", "acme"); removed || err != nil || len(closed) != 0 {
+		t.Fatalf("close in another organization: %v, %v, closed %v", removed, err, closed)
+	}
+	if removed, err := CloseAny(ctx, agent, "api", "umbrella", "acme"); !removed || err != nil {
 		t.Fatalf("close: %v, %v", removed, err)
 	}
 	if !closed["umbrella"] || closed["acme"] {
 		t.Errorf("closed %v, want only umbrella", closed)
+	}
+	if removed, err := CloseAny(ctx, agent, "api", "", "acme"); !removed || err != nil || !closed["acme"] {
+		t.Errorf("close with a default organization: %v, %v, closed %v", removed, err, closed)
 	}
 }
 

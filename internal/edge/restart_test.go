@@ -10,6 +10,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -189,7 +190,7 @@ func TestShutdownWaitsForRequestsButNotForOpenStreams(t *testing.T) {
 			close(opened)
 			<-r.Context().Done()
 		})}
-		e.pubSrvs[srv] = struct{}{}
+		e.pubSrvs[srv] = &atomic.Bool{}
 		go func() { _ = srv.Serve(&singleConnListener{conn: serverConn}) }()
 		go func() {
 			_, _ = io.WriteString(visitor, "GET / HTTP/1.1\r\nHost: edge.test\r\n\r\n")
@@ -231,6 +232,24 @@ func TestShutdownWaitsForRequestsButNotForOpenStreams(t *testing.T) {
 			t.Errorf("took %s, held up by a client that never finished its handshake", took)
 		}
 	})
+}
+
+// Restarting twice in a row must not tell a waiting visitor the link is gone.
+func TestVisitorWaitingThroughASecondRestart(t *testing.T) {
+	e := newLifecycleTestEdge()
+	const host = "app.scope.edge.test"
+	e.returning.until = time.Now().Add(time.Minute)
+	e.returning.hosts = map[string]chan struct{}{host: make(chan struct{})}
+	time.AfterFunc(20*time.Millisecond, func() { close(e.draining) })
+	req := httptest.NewRequest(http.MethodGet, "https://"+host+"/", nil)
+	resp := httptest.NewRecorder()
+	e.handler(resp, req)
+	if resp.Code != http.StatusServiceUnavailable || resp.Header().Get("Retry-After") == "" {
+		t.Errorf("status %d, headers %v, want 503 with Retry-After", resp.Code, resp.Header())
+	}
+	if resp.Header().Get("Connection") != "close" {
+		t.Error("the connection would stay with a server that is about to stop")
+	}
 }
 
 // Clients leave as soon as they hear about a shutdown, so they hear about it

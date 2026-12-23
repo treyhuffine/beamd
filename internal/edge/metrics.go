@@ -323,6 +323,9 @@ type responseRecorder struct {
 	// openEnded, if set, is called when the response turns out to be one that
 	// stays open until somebody leaves: an event stream or an upgrade.
 	openEnded func()
+	// lastResponse, if set, reports whether to close the connection after this
+	// response, because the server is about to stop.
+	lastResponse func() bool
 }
 
 func (rr *responseRecorder) WriteHeader(status int) {
@@ -336,6 +339,9 @@ func (rr *responseRecorder) WriteHeader(status int) {
 	rr.headerWritten = true
 	if rr.openEnded != nil && strings.HasPrefix(rr.Header().Get("Content-Type"), "text/event-stream") {
 		rr.openEnded()
+	}
+	if rr.lastResponse != nil && rr.lastResponse() {
+		rr.Header().Set("Connection", "close")
 	}
 	rr.ResponseWriter.WriteHeader(status)
 }

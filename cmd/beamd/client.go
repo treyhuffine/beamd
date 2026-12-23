@@ -803,7 +803,7 @@ func closeCmd(args []string) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	removed, err := daemon.CloseAny(ctx, rc.AgentSocket, name, rc.Scope)
+	removed, err := daemon.CloseAny(ctx, rc.AgentSocket, name, *cf.scope, rc.Scope)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "close failed:", err)
 		os.Exit(1)

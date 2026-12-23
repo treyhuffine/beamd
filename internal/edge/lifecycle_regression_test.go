@@ -346,7 +346,7 @@ func newLifecycleTestEdge() *Edge {
 		heartbeatTimeout:  time.Hour,
 		sessions:          make(map[*Session]struct{}),
 		routes:            make(map[string]*Route),
-		pubSrvs:           make(map[*http.Server]struct{}),
+		pubSrvs:           make(map[*http.Server]*atomic.Bool),
 		rawConns:          make(map[net.Conn]struct{}),
 		preauth:           make(map[tunnel.Session]struct{}),
 		hijacked:          make(map[net.Conn]struct{}),
@@ -1117,7 +1117,7 @@ func TestShutdownTerminatesStalledWorkers(t *testing.T) {
 			<-request.Context().Done()
 		})}
 		e.mu.Lock()
-		e.pubSrvs[srv] = struct{}{}
+		e.pubSrvs[srv] = &atomic.Bool{}
 		e.mu.Unlock()
 		serveDone := make(chan struct{})
 		go func() {

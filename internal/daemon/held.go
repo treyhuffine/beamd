@@ -135,36 +135,45 @@ func ListAll(ctx context.Context, agentSocket string) ([]ListItem, error) {
 }
 
 // CloseAny closes a tunnel by name wherever it is held. A foreground command
-// stops as if you had pressed Ctrl-C in its terminal. scope picks between two
-// organizations that use the same name.
-func CloseAny(ctx context.Context, agentSocket, name, scope string) (bool, error) {
+// stops as if you had pressed Ctrl-C in its terminal. If scope is set, only a
+// foreground tunnel in that organization will do. If two organizations use the
+// name, defaultScope decides.
+func CloseAny(ctx context.Context, agentSocket, name, scope, defaultScope string) (bool, error) {
 	if agentSocket == "" {
 		return false, nil
 	}
-	if IsRunning(agentSocket) {
-		removed, err := NewLocalClient(agentSocket).Close(ctx, name)
-		if err != nil || removed {
+	closeDetached := func() (bool, error) {
+		if !IsRunning(agentSocket) {
+			return false, nil
+		}
+		return NewLocalClient(agentSocket).Close(ctx, name)
+	}
+	// The agent doesn't know about scopes, so with one given it comes last.
+	if scope == "" {
+		if removed, err := closeDetached(); err != nil || removed {
 			return removed, err
 		}
 	}
 
 	var matches []heldTunnel
 	for _, held := range listHeld(ctx, agentSocket) {
-		if held.item.Name == name {
+		if held.item.Name == name && (scope == "" || held.item.Slug == scope) {
 			matches = append(matches, held)
 		}
 	}
-	if len(matches) > 1 && scope != "" {
-		inScope := matches[:0]
+	if len(matches) > 1 {
 		for _, held := range matches {
-			if held.item.Slug == scope {
-				inScope = append(inScope, held)
+			if held.item.Slug == defaultScope {
+				matches = []heldTunnel{held}
+				break
 			}
 		}
-		matches = inScope
 	}
 	switch len(matches) {
 	case 0:
+		if scope != "" {
+			return closeDetached()
+		}
 		return false, nil
 	case 1:
 		return NewLocalClient(matches[0].socket).Close(ctx, name)

@@ -201,7 +201,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Name == "" {
 			return toolError("name is required"), nil
 		}
-		if _, err := daemon.CloseAny(ctx, s.LC.Socket(), a.Name, s.Scope); err != nil {
+		if _, err := daemon.CloseAny(ctx, s.LC.Socket(), a.Name, "", s.Scope); err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolText("ok"), nil

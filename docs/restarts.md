@@ -60,12 +60,14 @@ sudo systemctl restart beamd
 ```
 
 To go back, put `beamd.previous` in place the same way and restart. If that
-binary is from before this change, give it the ports back first:
+binary is from before this change, let it open the ports itself:
 
 ```bash
-sudo systemctl disable --now beamd.socket
-sudo rm /etc/systemd/system/beamd.service.d/socket.conf
+sudo rm -f /etc/systemd/system/beamd.service.d/socket.conf
+# Only if beamd.service came from example/systemd:
+sudo sed -i -e '/^Requires=beamd.socket$/d' -e 's/ beamd.socket$//' /etc/systemd/system/beamd.service
 sudo systemctl daemon-reload
+sudo systemctl disable --now beamd.socket
 sudo systemctl restart beamd
 ```
 
