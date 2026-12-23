@@ -6,9 +6,10 @@ description: Share a locally running app at a public HTTPS URL with the Beamd CL
 # Beamd
 
 Beamd turns a local port into a stable public HTTPS URL. One login covers the
-user's personal workspace and any team workspaces they belong to. Every command
-below takes `--json` and prints exactly one JSON value, so parse that instead of
-scraping text.
+user's personal workspace and any team workspaces they belong to. Where a command
+below has `--json`, it prints one JSON value on stdout when it succeeds, so parse
+that instead of scraping text. When it fails, it exits with a non-zero code and
+puts a plain-text message on stderr.
 
 ## 1. Check the CLI and the login
 
@@ -19,9 +20,9 @@ beamd whoami --json    # {"loggedIn":false} means there is no login yet
 
 - **Not installed:** ask the user to run `npm install -g @beamd/cli`. For a
   one-off without installing, prefix commands with `npx @beamd/cli@latest`.
-- **Not logged in:** ask the user to run `beamd login`. It opens a browser so
-  they can approve this machine, which a person has to do. Wait for them to
-  confirm, then continue.
+- **Not logged in:** ask the user to run `beamd login`. It prints a link and a
+  code. They open the link in any browser and approve this machine, which a
+  person has to do. Wait for them to confirm, then continue.
 - To prove the credentials work against the server without opening a tunnel:
   `beamd check --json` returns `{"ok":true,...}`.
 
@@ -74,8 +75,14 @@ settings and `--port` for frameworks that ignore `$PORT`, and tears everything
 down when the command exits:
 
 ```bash
-beamd run web --json -- npm run dev
+beamd run web --json -- npx vite        # Vite: name the framework itself
+beamd run web --json -- npm run dev     # Next.js and servers that read $PORT
 ```
+
+Beamd recognizes the framework from the command, and it can't see inside
+`npm run dev`. Vite ignores `$PORT`, so behind a script it starts on its own port
+and `run` gives up after 30 seconds with `didn't listen on port`. When you see
+that, call the framework directly, as in the first line.
 
 `run` stays in the foreground for as long as the dev server runs. For a
 handoff, supervise the whole command outside the chat. Read the first
@@ -129,7 +136,6 @@ token: <workspace API key>
 
 ```bash
 beamd open 3000 --as ci -d --json --config beamd-ci.yaml
-# or: BEAMD_CONFIG=beamd-ci.yaml beamd open 3000 --as ci -d --json
 ```
 
 Never print, log or commit an API key.
