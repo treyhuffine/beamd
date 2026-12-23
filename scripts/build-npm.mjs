@@ -17,6 +17,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync, copyFileSync, chmodSync } from "node:fs";
 import { join, dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -162,11 +163,40 @@ function publishPkg(dir, label) {
   throw new Error(`npm publish ${label} failed (exit ${res.status})`);
 }
 
-if (publish) {
-  // Platform packages first, so the main package's optionalDependencies
-  // resolve for anyone installing immediately after.
-  for (const t of targets) {
-    publishPkg(join(outDir, `cli-${t.os}-${t.cpu}`), `@beamd/cli-${t.os}-${t.cpu}`);
+// npm accepts a publish minutes before anyone can install the package.
+async function installable(name) {
+  const registry = process.env.NPM_CONFIG_REGISTRY || "https://registry.npmjs.org";
+  const signal = AbortSignal.timeout(20_000);
+  try {
+    const res = await fetch(`${registry.replace(/\/$/, "")}/${name.replace("/", "%2f")}`, { signal });
+    const dist = (await res.json()).versions?.[version]?.dist;
+    return !!dist && (await fetch(dist.tarball, { method: "HEAD", signal })).ok;
+  } catch {
+    return false;
   }
+}
+
+async function waitUntilInstallable(names) {
+  const deadline = Date.now() + 45 * 60_000;
+  for (const name of names) {
+    console.error(`waiting until npm serves ${name}@${version} …`);
+    while (!(await installable(name))) {
+      if (Date.now() > deadline) {
+        throw new Error(
+          `npm still doesn't serve ${name}@${version}, so @beamd/cli was not published and nobody is affected. ` +
+            `Run the same command or workflow again. It skips what is already published.`,
+        );
+      }
+      await sleep(5_000);
+    }
+  }
+}
+
+if (publish) {
+  const names = targets.map((t) => `@beamd/cli-${t.os}-${t.cpu}`);
+  targets.forEach((t, i) => publishPkg(join(outDir, `cli-${t.os}-${t.cpu}`), names[i]));
+  // The main package goes last. npm silently skips a platform package it can't
+  // find, so anyone who installed too early would get a beamd without a binary.
+  if (!dryRun) await waitUntilInstallable(names);
   publishPkg(mainDir, "@beamd/cli");
 }
