@@ -102,7 +102,7 @@ holds nothing. On startup, reconcile against your own desired state:
 
 ```
 beamd status --json   # {"agentRunning":bool,"server":...,"slug":...,"scope":...,"healthy":bool}
-beamd list --json     # [{"name","url","port","healthy"}, …]
+beamd list --json     # [{"name","url","port","healthy"}, …], plus "foreground": true for one held by a terminal
 ```
 
 For anything you want exposed that isn't listed, just `beamd open … -d`

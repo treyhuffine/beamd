@@ -88,8 +88,12 @@ beamd list --json    # [{"name":"web","port":3000,"url":"https://...","healthy":
 beamd close web
 ```
 
-In Beamd 0.0.9, `healthy` describes the background agent's connection
-to the edge. A healthy tunnel can still lead to a stopped app.
+`healthy` describes the connection to the edge. A healthy tunnel can still
+lead to a stopped app.
+
+After 0.0.12 the list also has tunnels held by `beamd open` or `beamd run` in a
+terminal, with `"foreground": true`. Closing one of those stops its command, and
+for `beamd run` the dev server too.
 
 Detached tunnels keep running after you finish. When the user is done with a
 link you opened, close it, unless they asked to keep it up. Leave tunnels you

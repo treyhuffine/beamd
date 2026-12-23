@@ -28,8 +28,10 @@ running, there are simply no detached tunnels. To guarantee one exists,
 run `beamd open <port> --as <name> -d` once, or run `beamd agent` as a
 service (see `docs/running-the-client.md`).
 
-Foreground tunnels (`beamd open` without `-d`) live in their own process
-and are **not** visible through this API.
+Foreground tunnels (`beamd open` without `-d`, and `beamd run`) live in their
+own process and are **not** visible through this API. `beamd list --json` shows
+them next to the agent's, marked `"foreground": true`, and `beamd close <name>`
+closes them. Use those two commands if you need all of them.
 
 ## Endpoints
 
@@ -59,8 +61,8 @@ register, e.g. `name_taken` or `over_limit`, or access to the workspace ended).
 See the error shape below.
 
 ### `POST /close`
-Tear down a tunnel by name. Idempotent. This is what `beamd close <name>`
-calls.
+Tear down one of the agent's tunnels by name. Idempotent. `beamd close <name>`
+calls this first, then looks for a foreground tunnel by that name.
 
 Request:
 ```json

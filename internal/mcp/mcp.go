@@ -135,7 +135,7 @@ func tools() []map[string]any {
 		},
 		{
 			"name":        "remove_tunnel",
-			"description": "Remove (tear down) a tunnel by name. Equivalent to the `beamd close <name>` CLI command.",
+			"description": "Remove (tear down) a tunnel by name. Equivalent to the `beamd close <name>` CLI command. A tunnel marked foreground in list_tunnels belongs to a command running in a terminal, and removing it stops that command too.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -146,7 +146,7 @@ func tools() []map[string]any {
 		},
 		{
 			"name":        "list_tunnels",
-			"description": "List the currently exposed tunnels (name, port, url, healthy). Equivalent to the `beamd list` CLI command.",
+			"description": "List every tunnel open on this computer (name, port, url, healthy). Tunnels held by a `beamd open` or `beamd run` command have foreground set to true. Equivalent to the `beamd list` CLI command.",
 			"inputSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
@@ -201,13 +201,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Name == "" {
 			return toolError("name is required"), nil
 		}
-		if _, err := s.LC.Close(ctx, a.Name); err != nil {
+		if _, err := daemon.CloseAny(ctx, s.LC.Socket(), a.Name, s.Scope); err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolText("ok"), nil
 
 	case "list_tunnels":
-		items, err := s.LC.List(ctx)
+		items, err := daemon.ListAll(ctx, s.LC.Socket())
 		if err != nil {
 			return toolError(err.Error()), nil
 		}

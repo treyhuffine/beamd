@@ -42,6 +42,11 @@ type ListItem struct {
 	Port    int    `json:"port"`
 	URL     string `json:"url"`
 	Healthy bool   `json:"healthy"`
+	// Foreground is true for a tunnel held by `beamd open` or `beamd run` in
+	// its own process, and left out for the agent's detached tunnels.
+	Foreground bool `json:"foreground,omitempty"`
+	// Slug is the organization a foreground tunnel is in.
+	Slug string `json:"slug,omitempty"`
 }
 
 // HealthzResponse is what GET /healthz returns.

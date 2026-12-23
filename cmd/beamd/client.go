@@ -312,22 +312,26 @@ func openCmd(args []string) {
 		openDetached(ctx, port, label, *jsonOut, ins)
 		return
 	}
-	openForeground(cfg, port, label, ctx.Scope, *jsonOut, ins)
+	openForeground(ctx, cfg, port, label, *jsonOut, ins)
 }
 
 // openForeground holds the tunnel in *this* process (the default, like
 // ngrok): it opens its own connection to the edge, registers, prints the
 // URL, and blocks until interrupted — then tears the tunnel down. No
 // agent is involved. `label` is the already-resolved tunnel name.
-func openForeground(cfg *config.Client, port int, label, scope string, jsonOut, insecure bool) {
+func openForeground(tc *tunnelContext, cfg *config.Client, port int, label string, jsonOut, insecure bool) {
 	quietClientLogs()
 
-	c, url, err := dialAndRegister(cfg, port, label, scope, insecure)
+	c, url, err := dialAndRegister(cfg, port, label, tc.Scope, insecure)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open failed:", err)
 		os.Exit(1)
 	}
 	defer c.Close()
+	// Only from here on: until there is a tunnel to close, Ctrl-C ends the
+	// process on the spot.
+	sigs := stopSignals()
+	held := holdTunnel(tc.AgentSocket, c, label, url, port)
 
 	if jsonOut {
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
@@ -335,17 +339,47 @@ func openForeground(cfg *config.Client, port int, label, scope string, jsonOut, 
 		fmt.Printf("%s  →  http://127.0.0.1:%d\n\ntunnel live — press Ctrl-C to stop\n", url, port)
 	}
 
-	// Block until interrupted. The client keeps the tunnel alive across
-	// network blips on its own (reconnect + replay); we only exit on a
-	// signal from the user.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	<-sigs
-
-	if !jsonOut {
-		fmt.Fprintln(os.Stderr, "\nshutting down…")
+	// Block until stopped. The client keeps the tunnel alive across network
+	// blips on its own (reconnect + replay); we only exit on a signal or on
+	// `beamd close`.
+	message := "shutting down…"
+	select {
+	case <-sigs:
+	case <-held.Closed():
+		message = "closed by `beamd close`"
 	}
 	_ = c.Close()
+	held.Release()
+	if !jsonOut {
+		fmt.Fprintln(os.Stderr, "\n"+message)
+	}
+}
+
+// stopSignals reports what ends a foreground command: Ctrl-C, a plain `kill`,
+// or its terminal closing. Under nohup the terminal closing is ignored, as
+// asked. SIGPIPE is ignored so that printing to a terminal that just went away
+// can't end the process before the tunnel is closed.
+func stopSignals() <-chan os.Signal {
+	signal.Ignore(syscall.SIGPIPE)
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(sigs, syscall.SIGHUP)
+	}
+	return sigs
+}
+
+// holdTunnel makes this process's tunnel show up in `beamd list`. A place that
+// won't allow it (a sandbox, a read-only home) still gets a working tunnel.
+func holdTunnel(agentSocket string, c *client.Client, name, url string, port int) *daemon.Held {
+	held, err := daemon.Hold(agentSocket, func() daemon.ListItem {
+		return daemon.ListItem{Name: name, Port: port, URL: url, Healthy: c.IsHealthy(), Slug: c.Slug()}
+	}, func() { _ = c.Close() })
+	if err != nil {
+		slog.Debug("tunnel won't appear in `beamd list`", "err", err.Error())
+		return nil
+	}
+	return held
 }
 
 // openDetached hands the tunnel to the selected profile's background agent
@@ -601,8 +635,9 @@ func runCmd(args []string) {
 	// Ctrl-C during startup still tears down the child instead of orphaning
 	// the dev server. The child is in its own process group, so the terminal's
 	// SIGINT reaches beamd, not the child; we forward it explicitly.
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	// Closing the terminal counts too: it only reaches beamd, so without this
+	// the dev server would keep running with nobody watching it.
+	sigs := stopSignals()
 	go func() {
 		<-sigs
 		if !*jsonOut {
@@ -632,6 +667,7 @@ func runCmd(args []string) {
 		fmt.Fprintln(os.Stderr, "run: register tunnel:", err)
 		os.Exit(1)
 	}
+	held := holdTunnel(ctx.AgentSocket, c, label, url, port)
 
 	if *jsonOut {
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
@@ -639,9 +675,19 @@ func runCmd(args []string) {
 		fmt.Printf("%s  →  http://127.0.0.1:%d  (running: %s)\n\ntunnel live — Ctrl-C to stop\n", url, port, strings.Join(cmdArgs, " "))
 	}
 
-	// Block until the command exits on its own (Ctrl-C is handled by the
-	// goroutine above, which exits the process).
-	<-childExited
+	// Block until the command exits on its own or someone runs `beamd close`
+	// (Ctrl-C is handled by the goroutine above, which exits the process).
+	select {
+	case <-childExited:
+	case <-held.Closed():
+		held.Release()
+		if !*jsonOut {
+			fmt.Fprintln(os.Stderr, "\nclosed by `beamd close`")
+		}
+		killChild(child, childExited)
+		return
+	}
+	held.Release()
 	if !*jsonOut {
 		fmt.Fprintf(os.Stderr, "\ncommand exited: %v\n", childErr)
 	}
@@ -699,10 +745,9 @@ func killChild(cmd *exec.Cmd, exited <-chan struct{}) {
 	}
 }
 
-// listCmd shows detached tunnels held by the background agent. It never
-// spawns an agent: if none is running there are no detached tunnels, so
-// the answer is an empty list. (Foreground tunnels live in their own
-// process and are not listed here.)
+// listCmd shows every tunnel open on this computer for the account: the
+// background agent's detached ones and those held by `open` and `run` in their
+// own processes. It never spawns an agent.
 func listCmd(args []string) {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "print a JSON array of tunnels and nothing else")
@@ -711,18 +756,12 @@ func listCmd(args []string) {
 
 	rc := resolveContext(cf)
 
-	items := []daemon.ListItem{}
-	if rc.AgentSocket != "" && daemon.IsRunning(rc.AgentSocket) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		got, err := daemon.NewLocalClient(rc.AgentSocket).List(ctx)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "list failed:", err)
-			os.Exit(1)
-		}
-		if got != nil {
-			items = got
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	items, err := daemon.ListAll(ctx, rc.AgentSocket)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "list failed:", err)
+		os.Exit(1)
 	}
 
 	if *jsonOut {
@@ -738,13 +777,17 @@ func listCmd(args []string) {
 		if !it.Healthy {
 			health = "unhealthy"
 		}
-		fmt.Printf("%-20s :%-5d  %s  %s\n", it.Name, it.Port, health, it.URL)
+		where := ""
+		if it.Foreground {
+			where = "  (in a terminal)"
+		}
+		fmt.Printf("%-20s :%-5d  %s  %s%s\n", it.Name, it.Port, health, it.URL, where)
 	}
 }
 
-// closeCmd tears down a detached tunnel. Idempotent: if the agent isn't
-// running or no tunnel by that name exists, it's a no-op that still
-// exits 0. Never spawns an agent.
+// closeCmd tears down a tunnel by name, detached or not. Closing one held by a
+// foreground command also stops that command. Idempotent: if no tunnel by that
+// name exists, it's a no-op that still exits 0. Never spawns an agent.
 func closeCmd(args []string) {
 	fs := flag.NewFlagSet("close", flag.ExitOnError)
 	jsonOut := fs.Bool("json", false, "print a JSON object {name,removed} and nothing else")
@@ -758,16 +801,12 @@ func closeCmd(args []string) {
 	name := fs.Arg(0)
 	rc := resolveContext(cf)
 
-	removed := false
-	if rc.AgentSocket != "" && daemon.IsRunning(rc.AgentSocket) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		r, err := daemon.NewLocalClient(rc.AgentSocket).Close(ctx, name)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "close failed:", err)
-			os.Exit(1)
-		}
-		removed = r
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	removed, err := daemon.CloseAny(ctx, rc.AgentSocket, name, rc.Scope)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "close failed:", err)
+		os.Exit(1)
 	}
 
 	if *jsonOut {
@@ -780,7 +819,7 @@ func closeCmd(args []string) {
 	if removed {
 		fmt.Printf("removed '%s'\n", name)
 	} else {
-		fmt.Printf("no detached tunnel named '%s'\n", name)
+		fmt.Printf("no tunnel named '%s'\n", name)
 	}
 }
 
