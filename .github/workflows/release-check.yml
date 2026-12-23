@@ -10,6 +10,7 @@ on:
       - Dockerfile.goreleaser
       - scripts/build-npm.mjs
       - scripts/package-smoke.mjs
+      - scripts/publish-order-test.mjs
       - npm/**
 
 permissions:
@@ -63,6 +64,7 @@ jobs:
           node scripts/build-npm.mjs "$BEAMD_TEST_VERSION"
           node scripts/package-smoke.mjs "$BEAMD_TEST_VERSION"
           node scripts/build-npm.mjs "$BEAMD_TEST_VERSION" --publish-existing --dry-run
+          node scripts/publish-order-test.mjs "$BEAMD_TEST_VERSION"
       - name: Install and run the published pre-transfer package
         run: |
           npm install --prefix "$RUNNER_TEMP/beamd-installed" --ignore-scripts --no-audit --no-fund @beamd/cli@0.0.9

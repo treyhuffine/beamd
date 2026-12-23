@@ -139,6 +139,12 @@ collides with local publishing.
 3. GitHub → **Actions → release → Run workflow**, and in the ref selector
    pick the **`v0.0.1` tag**. It runs goreleaser + npm publish from that tag.
 
+npm can take several minutes to serve a new package. The publish step waits
+until all four platform packages can be installed and only then publishes
+`@beamd/cli`, so nobody gets a new version without its binary. If npm takes
+longer than 45 minutes the step fails with nothing broken, and running it again
+continues where it stopped.
+
 ### Account setup for the personal repository
 
 The source and container image belong to `treyhuffine/beamd`; npm package names
