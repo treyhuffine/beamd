@@ -19,11 +19,11 @@ listen_https: ":8443"
 listen_quic: ":8443"
 disable_quic: true
 
-# Resource guards, not plan quotas. Omit the totals (or set 0) to size them
-# from memory. A positive value overrides the automatic choice.
-# max_sessions_total: 512          # 4 GiB machine: 1 MiB/client, 1/8 of RAM
-# max_streams_total: 256           # 4 GiB machine: 4 MiB TCP windows, 2x overhead
-max_streams_per_session: 128       # agent handler ceiling; keep this guard
+# Resource guards, not plan quotas. Defaults remain 64 connected clients and
+# 256 requests on every machine. Set positive totals to override them.
+# max_sessions_total: 64
+# max_streams_total: 256
+max_streams_per_session: 128       # agent handler ceiling
 max_pre_auth_sessions: 32          # concurrent logins, not connected clients
 stream_wait_ms: 2000               # wait for a free slot before a 503; -1 = off
 
@@ -64,7 +64,7 @@ token_store: "file:./tokens.json"
 data_dir: ./data
 
 # Tunnels one workspace (slug) may have open at once, across all its clients.
-max_tunnels_per_token: 0            # unlimited; positive = operator-chosen cap
+max_tunnels_per_token: 0            # 0 or negative = unlimited; positive = cap
 
 # The TCP receive window per request is NOT a YAML setting. The edge picks the
 # largest one up to 4 MiB that fits transport_memory_mb. To choose it yourself,

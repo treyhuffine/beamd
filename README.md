@@ -370,9 +370,9 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `listen_https` | yes | Public ingress + ALPN-demuxed client control. `:443` in prod, `:8443` in dev |
 | `listen_quic` | defaults to the HTTPS host/port | QUIC tunnel UDP listener; ignored completely while QUIC is disabled |
 | `disable_quic` | defaults to true | Permanent compiled/self-hosted default and edge-wide QUIC kill switch. The hosted deployment explicitly sets false after its rollout gates pass. Disabled mode does not bind UDP or read QUIC keys |
-| `max_sessions_total` | omitted/0 = automatic | Resource guard for connected clients: one per 8 MiB of machine/container RAM, up to 4096; 64 if memory is unknown |
+| `max_sessions_total` | defaults to 64 | Resource guard for connected clients; positive overrides up to 4096 |
 | `max_sessions_per_workspace` | omitted/0 = full total when self-hosted; 75% with HTTP token store | Connected clients one workspace may have; positive = operator override |
-| `max_streams_total` | omitted/0 = automatic | Transport memory budget / 8 MiB, at least the per-session limit, up to 8192; 256 if memory is unknown. A WebSocket or long download holds a slot |
+| `max_streams_total` | defaults to 256 | Requests in flight across the edge. A WebSocket or long download holds a slot |
 | `max_streams_per_workspace` | omitted/0 = full total when self-hosted; 75% with HTTP token store | Requests in flight for one workspace; positive = operator override |
 | `max_streams_per_session` | defaults to 128, which is also the maximum | Requests in flight at once for one client. Agents older than 0.0.9 get 64 |
 | `stream_wait_ms` | defaults to 2000; maximum 30000 | How long a request waits for a free slot before it gets a 503. `-1` turns waiting off |
@@ -385,7 +385,7 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `dns_zone` | no | Registered zone to write records in. Blank = auto-detect from `base_domain` (recommended). Set to skip the lookup, e.g. `dynami.sm` when `base_domain` is `tunnel.dynami.sm` |
 | `token_store` | yes | `file:<path>` (JSON `{token: slug}` map), or `memory:` for tests |
 | `data_dir` | defaults to `/var/lib/beamd` | Where beamd persists state — cert cache, ACME account, and per-tunnel bandwidth totals (`bandwidth.json`) |
-| `max_tunnels_per_token` | defaults to 0 (unlimited) | Self-hosted tunnel quota across all clients of a workspace. Positive = cap. An explicit existing 25 stays 25. HTTP token stores use the grant's positive `max_tunnels`, then a positive configured cap, otherwise a safe fallback of 25 |
+| `max_tunnels_per_token` | defaults to 0 (unlimited) | Self-hosted tunnel quota across all clients of a workspace. Zero or negative = unlimited; positive = cap. An explicit existing 25 stays 25. HTTP token stores use the grant's positive `max_tunnels`, then a positive configured cap, otherwise a safe fallback of 25 |
 | `max_request_body_bytes` | defaults to 32 MiB (`33554432`) | Per-request public body cap; oversized requests get HTTP 413. Set `-1` to disable |
 | `preview_embed` | defaults to false | Strip `X-Frame-Options` + CSP `frame-ancestors` from tunnel responses so previews embed cross-origin in an iframe |
 
@@ -393,21 +393,23 @@ Every field in `beamd.yaml` can be overridden by the matching
 
 Self-hosted edges have no tunnel quota by default. Set
 `max_tunnels_per_token: 0` (or remove the field) to remove an old quota; a
-positive number sets one. There is no bandwidth cap. Resource guards still
+positive number sets one; any negative value also disables the quota. There is
+no bandwidth cap. Resource guards still
 bound connected clients and concurrent requests so the process can stay up.
 
-On Linux the automatic totals use reported machine memory, including a lower
-container or systemd memory limit. At 512 MiB usable RAM the defaults are 64
-clients and 128 request slots; at 4 GiB they are 512 clients and 256 request
-slots. Unknown memory (including macOS) falls back to 64 and 256. Positive configured values keep their values.
-Self-hosted workspaces can use all of those slots; HTTP token stores default to
-75% per workspace for shared-service fairness.
+The defaults remain 64 connected clients and 256 concurrent requests on every
+machine. A self-hosted workspace can use the full totals; HTTP token stores
+default to 75% per workspace. Set positive totals to raise capacity after
+checking memory and workload. The client default stays fixed because the
+memory detector can miss nested cgroup v1 limits and is not a safe basis for
+raising connection admission automatically.
 
 `transport_memory_mb` sizes receive windows for slow readers. It covers buffered
-data, **not total process memory or idle connections**. Connected-client sizing
-separately allows 1 MiB per client within an eighth of RAM; keep headroom for the
-OS, TLS handshakes, request metadata and logs. These are conservative defaults,
-not an operating-system memory ceiling. The per-client stream maximum (128),
+data, **not total process memory or idle connections**. When raising client
+capacity, allow
+1 MiB per client separately and keep headroom for the OS, TLS handshakes, request
+metadata and logs. This is an allowance, not an operating-system memory ceiling.
+The per-client stream maximum (128),
 pre-auth login guard (32), 32 MiB request-body default and handshake guards stay
 in place because they bound work and memory, rather than plan entitlements.
 

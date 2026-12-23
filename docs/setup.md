@@ -258,10 +258,12 @@ BEAMD_DNS_PROVIDER_CREDS=YOUR_CF_TOKEN
 
 Self-hosted tunnels are unlimited by default. If upgrading an older generated
 config, remove `max_tunnels_per_token: 25` or change it to `0`, then restart.
-A positive number (or `BEAMD_MAX_TUNNELS_PER_TOKEN`) sets an operator cap.
-Resource guards for connected clients and requests remain: omitted/0 totals
-scale with machine/container memory, and self-hosted workspaces can use the
-full total. See [Capacity](../README.md#capacity) for sizing and overrides.
+Zero or any negative number disables the quota; positive values set a cap.
+`BEAMD_MAX_TUNNELS_PER_TOKEN` overrides YAML, including in the example Compose
+file. Resource defaults remain 64 connected clients and 256 streams on all
+machines; receive windows size from memory. Self-hosted workspaces can use
+both full totals. A self-hosted HTTP verifier still uses remote-store behavior:
+a positive grant/configured quota, otherwise 25. See [Capacity](../README.md#capacity).
 
 Optional: the edge picks the largest TCP receive window per request, up to 4
 MiB, that fits its memory (see [Capacity](../README.md#capacity)). For single

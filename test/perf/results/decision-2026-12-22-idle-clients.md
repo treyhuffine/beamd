@@ -2,7 +2,7 @@
 
 Measured 2026-12-22 on throwaway local Linux ARM64 VMs. Nothing connected to
 beamd.run or the Mac's running tunnels. Recommendation: **1000 total hosted
-clients, 750 per workspace**, keeping the current stream and memory settings.
+clients, 250 per workspace**, keeping the current stream and memory settings.
 
 ## Method
 
@@ -27,11 +27,7 @@ CPU seconds from `/proc/<pid>/stat`. CPU percentage is a share of **one** core
 (200% would saturate this VM). RSS deltas include routes, authentication state
 and retained handshake allocations; they are not just live Go heap sizes.
 
-A later change sizes automatic stream totals around 4 MiB windows for upgrade
-compatibility. These measurements use explicit totals and no window override;
-that change does not alter their admission or window sizes.
-
-All runs used these explicit guards, so autosizing did not influence the result:
+All idle runs used these explicit guards:
 
 ```yaml
 max_sessions_total: 2000
@@ -76,16 +72,49 @@ edge process during the sample, without subtracting an empty-edge baseline.
 The trickle samples also include public HTTP connections and their TLS state,
 so their extra RSS is not all private client-transport state.
 
+## Small-VM regression rerun after the outside review
+
+The revised code restores main's 64-client/256-stream defaults. Four fresh
+Linux ARM64 VM trials used 2 edge CPUs, 256 or 512 MiB, a separate 4-CPU/4-GiB
+load VM, file authentication, eight clients in one workspace, TCP and 128
+stalled 1 GiB downloads. The fixture map was `{"w0":"w0"}`. The load generator
+was a temporary copy with `token_store: file:/perf/test-tokens.json`; no other
+load behavior changed. No memory/window overrides were set. After 10 seconds
+of filling windows, the harness sent probes at 20/second for five seconds.
+Raw data: [four comparison rows](pr9-small-vm-fix-2026-12-23/results.jsonl).
+
+| VM RAM | Revision | Peak edge RSS (MiB) | Successful probes | OOM / 503 |
+|---|---|---:|---:|---|
+| 256 MiB | main `559d855` | 101.8 | 100/100 | none |
+| 256 MiB | revised PR | 91.9 | 99/99 | none |
+| 512 MiB | main `559d855` | 127.4 | 99/99 | none |
+| 512 MiB | revised PR | 142.8 | 99/99 | none |
+
+All 128 stalled downloads opened in every run. The 99/100 probe counts reflect
+the sampling boundary, not errors. These are single-run regression checks,
+not a maximum-load guarantee. The stock command was `-scenario slow -clients 8
+-workspaces 1 -visitors 128 -size 1073741824 -transport tcp -config
+'disable_quic: true'`, with `EDGE_MIB=256` or `512` and `-binary beamd-old` or
+`beamd-new`. The archive built for `beamd-old` was main at `559d855`.
+
 ## Recommendation and limits
 
-Use 1000 total clients and 750 per workspace initially, a 5x/15x increase from
-200/50. Allow about 1 GiB for clients at 1 MiB each, in addition to the 2 GiB
-transport-data budget and roughly 1 GiB OS/other margin. Keep the stream
-limits as they are: 1024 total, 256 per workspace, 128 per client. `sizeWindows`
-does **not** include sessions, control-plane state, TLS or other process
-allocations; a fixed stream budget does not make arbitrary client counts safe.
-Automatic self-hosted sizing is more conservative: one client per 8 MiB RAM,
-reserving an eighth of machine/container RAM at the same 1 MiB/client allowance.
+Use 1000 total clients and 250 per workspace initially, a 5x increase from
+200/50. The quarter-server workspace share matches streams (256 of 1024).
+Retain the 2 GiB data budget and a separate 1 MiB/client allowance, with about
+1 GiB OS/other margin. `sizeWindows` does not budget sessions, TLS or other
+process allocations. Self-hosted defaults stay 64 clients/256 streams on all
+machines, and receive windows continue to size from memory.
+
+The outside reviewer additionally tested 1000 clients plus 1024 stalled
+responses on a 2-CPU/4-GiB ARM64 VM. Peak RSS was 1846 MiB over TCP and
+1988 MiB over QUIC; lowest available memory was 1730/1626 MiB. Restart recovery
+with 1000 distinct credentials took 1.9/2.3 seconds. These are attributed
+reviewer results, not a rerun of this PR's idle samples. Before applying any
+server change, check real verifier latency, database load, FD headroom and
+reconnect behavior. The reviewer found per-key rechecks write last-used time;
+1000 clients can mean 1.44 million writes/day plus reads. No server change is
+approved by these measurements.
 
 These results are single runs, not confidence intervals. This Mac was also
 running tests during part of the measurement. The Linux ARM VM is not the
@@ -100,9 +129,8 @@ claim that this PR reran that load with 1000 clients. Monitor deployment and
 retain rollback; a mostly idle result is not a maximum supported fleet size.
 
 See [the runbook](../../../docs/connected-client-capacity.md) for exact server
-files, restart/checks/rollback, website wording and the optional `max_sessions`
-contract proposal. No shared-foreground-agent change or per-plan client grant
-is implemented in this PR.
+files, restart/checks/rollback and website wording. Foreground connection
+sharing and per-plan client grants remain follow-ups.
 
 ## Reproduce
 

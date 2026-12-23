@@ -1,152 +1,101 @@
 # Connected clients and self-hosted capacity
 
-Status: proposal for the next release. No live server settings were changed.
-See the [idle-client measurements](../test/perf/results/decision-2026-12-22-idle-clients.md)
-for the evidence and limitations.
+Status: recommendation only. The user has not approved a server change.
+See the [measurements](../test/perf/results/decision-2026-12-22-idle-clients.md).
 
-## Recommendation
+## Hosted recommendation: 1000 total, 250 per workspace
 
-Raise only the hosted connection guards initially:
+Change only `BEAMD_MAX_SESSIONS_TOTAL` from 200 to 1000 and
+`BEAMD_MAX_SESSIONS_PER_WORKSPACE` from 50 to 250. A workspace may use at most
+one quarter of server capacity, matching the existing 256/1024 stream share.
+Keep 1024 total streams, 256 per workspace, 128 per client, 128 concurrent
+logins and the 2048 MiB transport budget. Retain `GOMEMLIMIT=2500MiB` as a soft
+Go target, not a hard RSS ceiling.
 
-- `BEAMD_MAX_SESSIONS_TOTAL=1000` (currently 200).
-- `BEAMD_MAX_SESSIONS_PER_WORKSPACE=750` (currently 50).
+The outside review combined 1000 clients and 1024 stalled downloads on a
+2-CPU, 4 GiB Linux ARM64 VM: peak RSS was **1846 MiB TCP / 1988 MiB QUIC**,
+with **1730 / 1626 MiB** still available. Recovery after restart with 1000
+distinct credentials took **1.9 / 2.3 seconds**. These are reviewer-reported
+stress results, separate from this PR's raw idle samples. The fake verifier
+cannot establish real database capacity or hosted x86/public-network behavior.
 
-Keep the existing stream, login, transport-memory and Go memory settings. A
-workspace gets 15 times as many connections while leaving 250 for others.
-These are resource guards, not a bandwidth or tunnel plan quota. On a 4 GiB
-edge, allow 2 GiB for buffered stream data, up to 1 GiB for 1000 clients at a
-conservative 1 MiB/client, and about 1 GiB for the OS and remaining overhead.
-The measured client cost is far below that allowance, but idle tests cannot
-prove safety under all traffic, reconnect storms or public network conditions.
+`sizeWindows` budgets data-stream receive buffers, not sessions, control-plane
+state, TLS or total process memory. Allow 1 MiB/client separately and leave
+headroom for the OS, public connections and other overhead. Stream data remains
+the larger memory cost; additional requests get 503 when all slots are held.
 
-`sizeWindows` budgets stream receive buffers only. `max_sessions_total` does
-not enter its calculation. The separate client allowance above is essential;
-raising session counts does not shrink windows to compensate. Retain
-`GOMEMLIMIT=2500MiB` as the existing soft Go target, not a hard RSS ceiling.
+Every foreground `beamd run`/`open` owns a connection; detached tunnels share
+one agent connection per account/workspace. Sharing foreground connections
+needs ownership and cleanup changes and remains a follow-up. The initial
+1000/250 recommendation applies to Free and paid alike. Defer a per-plan
+`max_sessions` grant until evidence justifies it; no schema change is included.
 
-Each `beamd run` and each foreground `beamd open` currently opens its own
-connection. All detached tunnels for the same account/workspace share the
-background agent's connection. Changing foreground commands to use the agent
-would require ownership leases, cleanup after crashes, signal handling, and
-preserving `run`'s fail-before-child-start behavior and URL injection. That is
-not a small, safe fix for this release. Follow up with an explicit tunnel lease
-API and tests for two commands sharing a name, Ctrl-C, child exit, agent restart
-and account/workspace changes. It would count once per agent connection, not
-necessarily once per machine: accounts and workspaces remain distinct.
+## Checks before applying
 
-## Optional per-plan connection contract
+- Measure verify-token p95/p99 latency under expected occupancy and reconnect
+  bursts. Every client rechecks independently about once/minute: 1000 clients
+  average 16.7 checks/second even when credentials are shared.
+- Check real database reads, writes and Free usage aggregation cost. The
+  review found a `lastUsedAt` write per valid API-key check: full occupancy can
+  mean 1.44 million writes/day, plus reads; login scopes need more queries.
+- Check open file descriptors against service `LimitNOFILE`, including client
+  sockets, public HTTPS connections, upstream traffic and reconnect overlap.
+- Exercise reconnects in an isolated staging environment with distinct
+  credentials. Confirm route recovery, pre-auth retry behavior, verifier
+  capacity and memory under load. VM timings alone do not establish this.
 
-The initial setting change applies the same 750-workspace guard to Free and
-paid. No verify-token schema change is required for it. If Free should retain
-50 connections while paid gets 750, the smallest follow-up is one optional
-positive integer, `max_sessions`, alongside `max_tunnels` in both the key
-response and each session scope:
+## Server change after approval
 
-```json
-{"kind":"key","slug":"acme","workspace_id":"org_1","max_tunnels":25,"max_sessions":50}
-```
+A settings-only change is compatible with v0.0.12. Merging this PR or releasing
+its CLI does not apply these settings. Before changing the server:
 
-Proposed semantics: effective workspace guard = the smaller of the server's
-`max_sessions_per_workspace` and the positive grant. A missing, zero or
-negative value from an HTTP store falls back to 50, so missing Free data does
-not raise its allowance. The server-wide guard always wins. Use stable
-`workspace_id` for aliases, as with tunnels. On recheck, a smaller grant blocks
-new connections; it does not disconnect existing clients. This needs shared
-workspace admission state, not only a number on each session, so all aliases
-and credentials see the update. Define how conflicting grants converge before
-building it. Deploy website fields first, then the edge support. This PR
-**proposes** that field; it neither parses nor enforces it and does not edit the
-website-owned OpenAPI snapshot.
-
-Do not describe connected clients as literally unlimited. Paid can have no
-plan quota on tunnel names while the shared edge still has connection and
-active-request guards. The current `max_tunnels` contract is positive-only;
-paid grants should keep their existing high safety number until a separate
-contract explicitly represents unlimited. Omitting it now safely falls back
-to 25, rather than meaning unlimited.
-
-## Server change after the user's approval
-
-This is a runbook, not authorization to deploy. Merging, releasing and changing
-the server each require the user's go. Use the approved binary/release once
-available; a settings-only change is also compatible with v0.0.12.
-
-1. Back up the capacity file (and the binary if upgrading it):
-
-   ```sh
-   sudo cp -p /etc/systemd/system/beamd.service.d/capacity.conf /etc/systemd/system/beamd.service.d/capacity.conf.pre-client-cap
-   sudo cp -p /usr/local/bin/beamd /usr/local/bin/beamd.pre-client-cap
-   ```
-
-   Record the current active session count, service status, RSS and CPU.
-   Do not print environment files or bearer tokens.
-2. Edit only these two entries in
-   `/etc/systemd/system/beamd.service.d/capacity.conf`:
+1. Save `/etc/systemd/system/beamd.service.d/capacity.conf` as
+   `capacity.conf.pre-client-cap`; save the binary separately if upgrading it.
+   Record session count, RSS, CPU and service status without printing secrets.
+2. Edit just these entries in that capacity file:
 
    ```ini
    Environment=BEAMD_MAX_SESSIONS_TOTAL=1000
-   Environment=BEAMD_MAX_SESSIONS_PER_WORKSPACE=750
+   Environment=BEAMD_MAX_SESSIONS_PER_WORKSPACE=250
    ```
 
-   Retain `BEAMD_MAX_STREAMS_TOTAL=1024`,
-   `BEAMD_MAX_STREAMS_PER_WORKSPACE=256`,
-   `BEAMD_MAX_STREAMS_PER_SESSION=128`,
-   `BEAMD_MAX_PRE_AUTH_SESSIONS=128`, and
-   `BEAMD_TRANSPORT_MEMORY_MB=2048`. Leave
+   Keep the existing stream/login/memory values above and leave
    `/etc/beamd/transport.env` unchanged (`BEAMD_DISABLE_QUIC=false`,
    `GOMEMLIMIT=2500MiB`). Do not set a manual yamux window.
 3. Run `sudo systemctl daemon-reload`, then `sudo systemctl restart beamd`.
-   This briefly disconnects every tunnel; clients should reconnect. Do not
-   combine it with unreviewed token, DNS, certificate or transport changes.
-4. Check `systemctl is-active beamd`; the `ready` log line must show
-   `max_sessions_total=1000`, `max_sessions_per_workspace=750`,
-   `max_streams_total=1024`, `max_streams_per_workspace=256`,
-   `yamux_stream_window_bytes=1048576` and
-   `quic_stream_window_bytes=1398101`. Confirm the existing client count and
-   tunnel routes recover and an approved smoke URL returns the expected app.
-5. Observe for at least 15 minutes and again at a traffic peak. Watch
-   `beam_transport_capacity_rejections_total`, sessions, stream waits,
-   credential-check errors, RSS, CPU and available memory. `/metrics` remains
-   disabled without an operator token: use the existing secure monitoring
-   path, or service logs and OS counters; do not expose it publicly. Check for
-   OOM kills, sustained CPU saturation, recheck failures or RSS nearing 3 GiB.
-   Roll back on these or if tunnel recovery fails. Do not stress-test the live
-   edge to fill 1000 slots.
-6. Rollback:
+   Every tunnel briefly disconnects while clients reconnect.
+4. Check `systemctl is-active beamd` and the `ready` log: clients 1000/250,
+   streams 1024/256, `yamux_stream_window_bytes=1048576`,
+   `quic_stream_window_bytes=1398101`. Check client/route recovery and an
+   approved smoke URL. Watch verifier latency, database load, FDs, reconnects,
+   capacity refusals, RSS/CPU and memory for at least 15 minutes and at a peak.
+   Use existing secure monitoring; `/metrics` stays disabled without a token.
+5. Roll back on failed recovery, OOM, sustained saturation or unhealthy
+   verification. Restore the saved capacity file, run daemon-reload and
+   restart; confirm 200/50 and route recovery. If the binary also changed,
+   restore the saved v0.0.12 binary. Older releases require matching old
+   capacity files; see [the earlier runbook](production-stream-capacity.md#rolling-back).
 
-   ```sh
-   sudo cp -p /etc/systemd/system/beamd.service.d/capacity.conf.pre-client-cap /etc/systemd/system/beamd.service.d/capacity.conf
-   sudo systemctl daemon-reload
-   sudo systemctl restart beamd
-   ```
+## Website wording after release
 
-   Confirm the old 200-total/50-workspace values in `ready` and route recovery. If the
-   binary also changed, restore the saved v0.0.12 binary and restart. Restoring
-   an older pre-v0.0.12 binary needs that release's matching capacity files;
-   see [the earlier runbook](production-stream-capacity.md#rolling-back).
-
-## Website documentation after release
-
-- Self-hosted tunnel count defaults to unlimited. Omitted or
-  `max_tunnels_per_token: 0` means no quota; a positive value sets one. Existing
-  explicit `25` stays 25 until removed/changed and the edge is restarted.
-  `BEAMD_MAX_TUNNELS_PER_TOKEN=0` can override a legacy YAML cap.
-- Self-hosted workspace guards default to the full edge total. Total client
-  and stream guards auto-size from memory on Linux; they can be overridden
-  with positive values. Unknown memory uses 64 clients/256 streams. This
-  includes macOS. QUIC remains disabled by default when self-hosted.
-- These resource guards remain: per-client streams (128), concurrent logins
-  (32), handshake guards, request bodies (32 MiB by default), memory-sized
-  total clients and streams. No default bandwidth cap is introduced.
-- Explain connections: one per foreground `run`/`open`; detached tunnels share
-  the agent within an account/workspace. Publish hosted 1000/750 only **after
-  deployment**, not merely after the release. Free remains 25 tunnels through
-  `max_tunnels`; an omitted hosted field also falls back safely to 25.
-- Codes stay `over_limit`. A self-hosted tunnel refusal is:
-  `workspace "acme" has 25 open tunnels and its limit is 25. Close one to open another. The server operator can set max_tunnels_per_token to 0 for unlimited tunnels`.
-  A workspace connection refusal says:
-  `workspace "acme" already has 750 connected clients, its limit. Stop one, or open tunnels with "beamd open -d" so they share one connection`.
-  Self-hosted connection errors append the setting to raise; hosted errors
-  append `. Check https://<configured-app>/dashboard` when discovery provides
-  an app URL. CLI transport formatting may prefix `over_limit:` or
-  `over_limit —`; programs should inspect the stable code.
+- File-backed self-hosted tunnel names are unlimited by default. Omitted,
+  zero or negative `max_tunnels_per_token` means unlimited; positive sets a
+  cap. Existing explicit 25 stays 25. Remove/change it and restart, or set
+  `BEAMD_MAX_TUNNELS_PER_TOKEN=0`; Compose now forwards the override.
+- Resource defaults remain **64 clients and 256 streams at every memory
+  size**. A self-hosted workspace can use both full totals. Positive overrides
+  raise/lower them. Receive windows still size from memory. Per-client streams
+  (128), concurrent logins (32), handshake and request-body guards remain.
+  Client totals stay fixed because nested cgroup v1 limits can be missed by
+  the existing memory detector. QUIC remains disabled by default locally.
+- HTTP verifiers use the grant's positive `max_tunnels`, then a positive
+  configured quota, otherwise a safe 25 fallback. Free still sends 25. Paid's
+  existing high safety ceiling is unchanged; literal unlimited hosted grants
+  need a separate contract. Publish hosted 1000/250 only after deployment.
+- `over_limit` keeps its code and names the limit. Self-hosted tunnel errors
+  append `The server operator can set max_tunnels_per_token to 0 for unlimited tunnels`.
+  Client errors point to `max_sessions_per_workspace`, or `max_sessions_total`
+  when the workspace has the entire edge. Raising the total also requires
+  raising any explicit workspace cap. Hosted errors append the configured
+  dashboard URL when available. Each foreground command uses a connection;
+  detached tunnels share the agent.

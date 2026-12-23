@@ -13,6 +13,8 @@ func TestTunnelLimitDefaults(t *testing.T) {
 		configured, granted, want int
 	}{
 		{"self hosted unlimited", "file:tokens.json", 0, 0, 0},
+		{"self hosted negative unlimited", "file:tokens.json", -1, 0, 0},
+		{"hosted negative fallback", "https://control.test/verify-token", -1, 0, 25},
 		{"existing explicit cap", "file:tokens.json", 25, 0, 25},
 		{"hosted missing grant", "https://control.test/verify-token", 0, 0, 25},
 		{"hosted HTTP without discovery", "http://control.test/verify-token", 0, 0, 25},
@@ -30,7 +32,7 @@ func TestTunnelLimitDefaults(t *testing.T) {
 			// A later grant omitting the field must restore the same safe fallback.
 			e.setTunnelLimit(sess, auth.Grant{MaxTunnels: 100})
 			e.setTunnelLimit(sess, auth.Grant{})
-			want := tt.configured
+			want := max(tt.configured, 0)
 			if want == 0 && e.cfg.Hosted() {
 				want = 25
 			}
@@ -38,5 +40,16 @@ func TestTunnelLimitDefaults(t *testing.T) {
 				t.Fatalf("recheck limit = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestCapacityHintWhenWorkspaceUsesWholeEdge(t *testing.T) {
+	e := &Edge{cfg: &config.Server{MaxSessionsTotal: 64, MaxSessionsPerWorkspace: 64}}
+	if got := e.capacityHint("max_sessions_per_workspace"); got != ". The server operator can raise max_sessions_total if memory allows" {
+		t.Fatalf("whole edge hint = %q", got)
+	}
+	e.cfg.MaxSessionsPerWorkspace = 48
+	if got := e.capacityHint("max_sessions_per_workspace"); got != ". The server operator can raise max_sessions_per_workspace if memory allows" {
+		t.Fatalf("workspace hint = %q", got)
 	}
 }

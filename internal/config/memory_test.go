@@ -50,7 +50,6 @@ func TestAvailableMemory(t *testing.T) {
 func finalize(t *testing.T, mutate func(*Server)) (*Server, error) {
 	t.Helper()
 	cfg := defaultServer()
-	cfg.MaxStreamsTotal = DefaultMaxStreamsTotal
 	cfg.ListenHTTPS = ":8443"
 	mutate(cfg)
 	return cfg, cfg.FinalizeRuntime()
@@ -190,6 +189,9 @@ func TestDefaultsStartOnASmallMachine(t *testing.T) {
 				t.Errorf("%d MiB, QUIC off %v: %v", mib, disableQUIC, err)
 				continue
 			}
+			if cfg.MaxSessionsTotal != 64 || cfg.MaxStreamsTotal != 256 || cfg.MaxSessionsPerWorkspace != 64 || cfg.MaxStreamsPerWorkspace != 256 {
+				t.Fatalf("%d MiB: real defaults changed: clients=%d/%d streams=%d/%d", mib, cfg.MaxSessionsTotal, cfg.MaxSessionsPerWorkspace, cfg.MaxStreamsTotal, cfg.MaxStreamsPerWorkspace)
+			}
 			if yamux, quic := heldAtWorst(cfg); mib >= 256 && max(yamux, quic) > mib<<20/2 {
 				t.Errorf("%d MiB, QUIC off %v: windows can take %d or %d MiB", mib, disableQUIC, yamux>>20, quic>>20)
 			}
@@ -197,56 +199,39 @@ func TestDefaultsStartOnASmallMachine(t *testing.T) {
 	}
 }
 
-func TestAutomaticCapacityAndWorkspaceDefaults(t *testing.T) {
+func TestUpgradeConfigurationsKeepLoading(t *testing.T) {
 	real := machineMemory
 	t.Cleanup(func() { machineMemory = real })
-	for _, tt := range []struct{ memory, clients, streams int64 }{
-		{0, 64, 256}, {128, 16, 128}, {512, 64, 128},
-		{1024, 128, 128}, {4096, 512, 256}, {65536, 4096, 4096}, {262144, 4096, 8192},
+	for _, tt := range []struct {
+		name   string
+		memory int64
+		yaml   string
+		window int64
+	}{
+		{"workspace streams", 2 << 30, "max_streams_per_workspace: 192\n", 0},
+		{"workspace clients", 256 << 20, "max_sessions_per_workspace: 48\n", 0},
+		{"8 MiB window", 8 << 30, "", 8 << 20},
+		{"16 MiB window", 16 << 30, "", 16 << 20},
 	} {
-		machineMemory = func() int64 { return tt.memory << 20 }
-		for _, hosted := range []bool{false, true} {
-			s := defaultServer()
-			s.ListenHTTPS = ":8443"
-			if hosted {
-				s.TokenStore = "https://control.test/verify-token"
+		t.Run(tt.name, func(t *testing.T) {
+			machineMemory = func() int64 { return tt.memory }
+			for _, store := range []string{"file:./tokens.json", "https://control.test/verify-token"} {
+				body := strings.ReplaceAll(validServerYAML, "file:./tokens.json", store) + tt.yaml
+				cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", body))
+				if err != nil {
+					t.Fatalf("%s: %v", store, err)
+				}
+				if tt.window > 0 {
+					// serve applies the manual window after LoadServer finalizes.
+					cfg.YamuxStreamWindowBytes = tt.window
+					if err := cfg.FinalizeRuntime(); err != nil {
+						t.Fatalf("%s manual window: %v", store, err)
+					}
+				}
+				if cfg.MaxStreamsTotal != 256 || cfg.MaxSessionsTotal != 64 {
+					t.Fatalf("unexpected totals: %+v", cfg)
+				}
 			}
-			if err := s.FinalizeRuntime(); err != nil {
-				t.Fatal(err)
-			}
-			if int64(s.MaxSessionsTotal) != tt.clients || int64(s.MaxStreamsTotal) != tt.streams {
-				t.Fatalf("%d MiB: clients=%d streams=%d, want %d and %d", tt.memory, s.MaxSessionsTotal, s.MaxStreamsTotal, tt.clients, tt.streams)
-			}
-			clients, streams := s.MaxSessionsTotal, s.MaxStreamsTotal
-			if hosted {
-				clients, streams = workspaceShare(clients), workspaceShare(streams)
-			}
-			if s.MaxSessionsPerWorkspace != clients || s.MaxStreamsPerWorkspace != streams {
-				t.Fatalf("hosted=%v workspace clients=%d streams=%d, want %d and %d", hosted, s.MaxSessionsPerWorkspace, s.MaxStreamsPerWorkspace, clients, streams)
-			}
-			before := *s
-			if err := s.FinalizeRuntime(); err != nil || !reflect.DeepEqual(*s, before) {
-				t.Fatalf("not idempotent: %v", err)
-			}
-		}
-	}
-}
-
-// An older setup may pin the documented 4 MiB window after LoadServer has
-// already finalized automatic totals. A second finalization must still start.
-func TestAutomaticStreamsKeepDocumentedWindowUpgradeWorking(t *testing.T) {
-	real := machineMemory
-	t.Cleanup(func() { machineMemory = real })
-	for _, memory := range []int64{512, 1024, 4096, 8192, 16384} {
-		machineMemory = func() int64 { return memory << 20 }
-		cfg := defaultServer()
-		cfg.ListenHTTPS = ":8443"
-		if err := cfg.FinalizeRuntime(); err != nil {
-			t.Fatal(err)
-		}
-		cfg.YamuxStreamWindowBytes = 4 << 20
-		if err := cfg.FinalizeRuntime(); err != nil {
-			t.Fatalf("upgrade at %d MiB: %v", memory, err)
-		}
+		})
 	}
 }

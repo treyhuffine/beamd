@@ -162,3 +162,15 @@ BEAMD_DEFAULT_HOST=beamd.ai make publish-npm VERSION=x.y.z
 yet — it needs a small CLI-facing "list my scopes" endpoint (e.g.
 `GET /api/scopes` with the session bearer). Not required for launch; flag if you
 want it and we'll spec + wire it.
+
+### Self-hosted defaults after the next release
+
+File-backed self-hosting has unlimited tunnel names by default: omitted, zero
+or negative `max_tunnels_per_token` is unlimited; positive values cap it.
+Existing explicit 25 remains 25. `BEAMD_MAX_TUNNELS_PER_TOKEN` overrides YAML
+and is forwarded by the example Compose file. Total defaults stay 64 clients
+and 256 streams at every memory size, with memory-based receive windows.
+A self-hosted workspace gets both full totals. The resource guards for
+128 streams/client, 32 concurrent logins, handshakes and request bodies remain.
+For hosted capacity, recommend 1000 total / 250 per workspace only after the
+user approves the server change and verifier/database/FD/reconnect checks pass.

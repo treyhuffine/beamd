@@ -7,23 +7,22 @@ All notable changes to beamd are documented here. The format is based on
 
 ### Changed
 
-- **Unlimited self-hosted tunnels by default.** `max_tunnels_per_token: 0`
-  means unlimited; a positive number still sets a cap. Existing configs with
-  an explicit `25` keep that cap: remove the field or set it to `0` (also
-  check `BEAMD_MAX_TUNNELS_PER_TOKEN`) and restart to lift it. `beamd init`
-  and the example now write 0. Negative values are rejected; use 0 to disable
-  the quota. HTTP token stores retain a safe 25 fallback
-  when neither a positive grant nor a positive configured cap is present.
-- Self-hosted workspaces can use the edge's full client and stream capacity.
-  HTTP token stores retain 75% per-workspace defaults. Positive operator caps
-  keep their values. Total guards can be omitted or set to 0 for memory-based
-  sizing: one client per 8 MiB RAM (up to 4096), and one stream per 8 MiB of
-  transport budget (up to 8192). Unknown memory uses 64 clients/256 streams.
-  The per-client stream ceiling, login and handshake guards remain in place.
-- `over_limit` errors on self-hosted edges name the operator setting to change.
-  Hosted errors include the dashboard when configured.
-- Added reproducible idle-client measurements and an approval-only hosted
-  capacity runbook; this release does not change a running hosted server.
+- **Unlimited self-hosted tunnels by default.** Zero or any negative
+  `max_tunnels_per_token` means unlimited; a positive value sets a cap.
+  Existing explicit `25` keeps that cap: remove it or set it to `0` and
+  restart. Earlier releases (and docs) treated zero/negative values as 25.
+  `beamd init` and the example now write 0. `BEAMD_MAX_TUNNELS_PER_TOKEN`
+  overrides YAML and is forwarded by the example Docker Compose file.
+- Self-hosted workspaces can use the full edge capacity. HTTP token stores
+  retain 75% per-workspace defaults and a safe 25-tunnel fallback when neither
+  a positive grant nor a positive configured quota is present.
+- The resource defaults remain **64 connected clients and 256 streams** on
+  every machine. Receive windows continue to size from the memory budget.
+  Per-client stream, login, handshake and request-body guards remain.
+- Self-hosted `over_limit` errors name the setting to raise. When workspace
+  and total client capacity match, the hint points to `max_sessions_total`.
+- Added idle-client measurements and a recommendation-only hosted runbook for
+  1000 total / 250 clients per workspace. No server settings change on release.
 
 ## [0.0.12] - 2026-12-22
 

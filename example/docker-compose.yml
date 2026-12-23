@@ -48,6 +48,7 @@ services:
       - BEAMD_LISTEN_QUIC
       - BEAMD_DISABLE_QUIC
       # Capacity. See /etc/beamd/.env and "Capacity" in the README.
+      - BEAMD_MAX_TUNNELS_PER_TOKEN
       - BEAMD_MAX_SESSIONS_TOTAL
       - BEAMD_MAX_SESSIONS_PER_WORKSPACE
       - BEAMD_MAX_STREAMS_TOTAL
