@@ -1,0 +1,19 @@
+[Unit]
+Description=Beamd edge server
+Requires=beamd.socket
+After=network-online.target beamd.socket
+Wants=network-online.target
+# Keep trying. The ports stay open meanwhile, and visitors wait.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/beamd serve --config /etc/beamd/beamd.yaml
+# Secrets, for example BEAMD_DNS_PROVIDER_CREDS. Keep this file at mode 0600.
+EnvironmentFile=-/etc/beamd/.env
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

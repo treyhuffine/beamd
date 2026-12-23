@@ -195,10 +195,11 @@ beamd open 3001 --as api
 ```
 
 By default `open` runs in the **foreground** and holds the tunnel until you
-Ctrl-C. Add **`-d` / `--detach`** to hand it to a background agent and
-return immediately — then `beamd list`, `beamd close <name>`, and `beamd
-status` manage the detached tunnels. Either way the tunnel survives
-network blips: the client reconnects and replays your registrations.
+press Ctrl-C, close the terminal or stop the command any other way. Add **`-d` /
+`--detach`** to hand it to a background agent and return immediately. `beamd list`
+shows every tunnel your account has open on this computer, and `beamd close
+<name>` closes any of them. For one in a terminal, that stops the command too. Either way the tunnel
+survives network blips: the client reconnects and replays your registrations.
 
 A self-hosted/pasted-token account defaults to `tcp`. A hosted device-login
 account defaults to `auto`, which tries QUIC and falls back to tuned TCP; the

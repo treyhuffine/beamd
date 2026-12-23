@@ -346,7 +346,7 @@ func newLifecycleTestEdge() *Edge {
 		heartbeatTimeout:  time.Hour,
 		sessions:          make(map[*Session]struct{}),
 		routes:            make(map[string]*Route),
-		pubSrvs:           make(map[*http.Server]struct{}),
+		pubSrvs:           make(map[*http.Server]*atomic.Bool),
 		rawConns:          make(map[net.Conn]struct{}),
 		preauth:           make(map[tunnel.Session]struct{}),
 		hijacked:          make(map[net.Conn]struct{}),
@@ -360,6 +360,7 @@ func newLifecycleTestEdge() *Edge {
 		reqSink:           reqlog.NopSink{},
 		reqHeartbeat:      time.Hour,
 		firstSession:      make(chan struct{}),
+		draining:          make(chan struct{}),
 		shutdown:          make(chan struct{}),
 		shutdownDone:      make(chan struct{}),
 	}
@@ -745,7 +746,7 @@ func TestQueuedAcceptResultsAreClosedDuringShutdown(t *testing.T) {
 		e.acceptWG.Add(1)
 		go e.acceptTCP(listener, &tls.Config{}, results)
 
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := e.Shutdown(ctx); err != nil {
 			t.Fatalf("Shutdown: %v", err)
@@ -1116,7 +1117,7 @@ func TestShutdownTerminatesStalledWorkers(t *testing.T) {
 			<-request.Context().Done()
 		})}
 		e.mu.Lock()
-		e.pubSrvs[srv] = struct{}{}
+		e.pubSrvs[srv] = &atomic.Bool{}
 		e.mu.Unlock()
 		serveDone := make(chan struct{})
 		go func() {

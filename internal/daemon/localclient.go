@@ -35,6 +35,9 @@ func NewLocalClient(socketPath string) *LocalClient {
 	}
 }
 
+// Socket is the path of the agent this client talks to.
+func (c *LocalClient) Socket() string { return c.socket }
+
 func (c *LocalClient) Ping(ctx context.Context) (*HealthzResponse, error) {
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/healthz", nil)
 	resp, err := c.http.Do(req)

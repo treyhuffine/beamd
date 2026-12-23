@@ -1,0 +1,17 @@
+# Keeps ports 443 open while beamd restarts, so visitors wait a moment instead
+# of getting an error. systemd owns the ports and passes them to beamd.service.
+#
+# The ports here have to match listen_https and listen_quic in beamd.yaml.
+# Leave out ListenDatagram if you keep QUIC disabled.
+
+[Unit]
+Description=Beamd ports
+
+[Socket]
+ListenStream=443
+ListenDatagram=443
+# A server that fails to start must not take the ports down with it.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

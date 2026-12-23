@@ -117,9 +117,9 @@ Define the client command surface and foreground vs. background behavior
     (`ensureAgent`) and is used **only** in detach mode. This is what
     automation (Flow) calls.
   - Optional shorthand: bare `beamd <port>` aliases `beamd open <port>`.
-- **`beamd close <name>`** — tear down a detached tunnel (idempotent: exit 0
-  if already gone). Foreground tunnels are stopped with Ctrl-C.
-- **`beamd list`** — list detached tunnels.
+- **`beamd close <name>`** — tear down a tunnel (idempotent: exit 0 if already
+  gone). For a foreground tunnel this stops its command, like Ctrl-C.
+- **`beamd list`** — list every tunnel open on this computer.
 
 - [x] Implement **foreground** mode for `beamd open` (the default): open the tunnel in-process, print the URL + a clear "tunnel live — Ctrl-C to stop" line, block until signal, then tear down.
 - [x] Implement **`-d/--detach`**: the agent-backed path — register via the agent, print the URL, exit.

@@ -5,8 +5,39 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-23
+
+### Added
+
+- **`beamd list` shows every tunnel your account has open on this computer**,
+  including those held by `beamd open` and `beamd run` in a terminal. `beamd close <name>` closes
+  any of them. For one in a terminal it does what Ctrl-C does there, so
+  `beamd run` also stops the dev server. `list --json` marks them with
+  `"foreground": true`. The MCP tools `list_tunnels` and `remove_tunnel` do the
+  same.
+- **Restarting the edge no longer fails visitors.** With the new units in
+  `example/systemd`, systemd keeps the ports open during a restart, and visitors
+  to a link that was open wait up to 10 seconds for it to return. See
+  `docs/restarts.md`.
+
+### Fixed
+
+- **Stopping the command always closes its tunnel.** When beamd was installed
+  from npm and a script or a coding agent stopped it, only the Node launcher
+  ended and the link stayed public. On Node 22.15 and later the launcher now
+  becomes beamd. On older versions it passes every stop signal on.
+- Closing the terminal window now ends `beamd run` the way Ctrl-C does. The dev
+  server used to keep running.
+- **The edge stops in about a second instead of 12.** A visitor who left in the
+  middle of a response was counted as still there, so from then on every shutdown
+  ran into its limit and lost up to a minute of traffic counts. WebSockets, event
+  streams and stalled TLS handshakes held it up the same way.
+- Requests that a visitor broke off halfway are now in the request log.
+
 ### Changed
 
+- On shutdown the edge first finishes requests in progress, for up to 5 seconds
+  instead of 10, and only then disconnects its clients.
 - **Unlimited self-hosted tunnels by default.** Zero or any negative
   `max_tunnels_per_token` means unlimited; a positive value sets a cap.
   Existing explicit `25` keeps that cap: remove it or set it to `0` and

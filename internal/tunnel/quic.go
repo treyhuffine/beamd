@@ -336,16 +336,23 @@ type QUICServerKeys struct {
 // transport and socket; Listener.Close only stops admission so the edge can
 // drain accepted sessions before closing UDP I/O.
 func ListenQUIC(address string, tlsConfig *tls.Config, dataDir string, streamWindow int64, observe func(error)) (Listener, io.Closer, error) {
-	keys, err := loadQUICServerKeys(dataDir)
-	if err != nil {
-		return nil, nil, err
-	}
 	udpAddress, err := net.ResolveUDPAddr("udp", address)
 	if err != nil {
 		return nil, nil, fmt.Errorf("resolve QUIC listen address: %w", err)
 	}
 	conn, err := net.ListenUDP("udp", udpAddress)
 	if err != nil {
+		return nil, nil, err
+	}
+	return ListenQUICOn(conn, tlsConfig, dataDir, streamWindow, observe)
+}
+
+// ListenQUICOn is ListenQUIC on a socket that is already open. It takes
+// ownership of conn, also when it fails.
+func ListenQUICOn(conn *net.UDPConn, tlsConfig *tls.Config, dataDir string, streamWindow int64, observe func(error)) (Listener, io.Closer, error) {
+	keys, err := loadQUICServerKeys(dataDir)
+	if err != nil {
+		_ = conn.Close()
 		return nil, nil, err
 	}
 	listener, err := listenQUICOnUDP(conn, tlsConfig, keys, streamWindow, observe)

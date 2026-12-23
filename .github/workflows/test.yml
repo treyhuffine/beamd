@@ -74,6 +74,17 @@ jobs:
           BEAMD_E2E_TRANSPORT: ${{ matrix.transport }}
         run: go test -race -count=1 ./test/e2e/...
 
+  restart:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Restart under systemd without failing a visitor
+        run: sudo -E env "PATH=$PATH" scripts/restart-test.sh
+
   vulnerability:
     runs-on: ubuntu-latest
     steps:

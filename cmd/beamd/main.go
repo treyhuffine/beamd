@@ -122,9 +122,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  whoami          show the resolved account + scope")
 	fmt.Fprintln(os.Stderr, "  check           verify credentials against the edge (no tunnel, no agent)")
 	fmt.Fprintln(os.Stderr, "  open            expose a local port as a public URL (foreground; -d to detach)")
-	fmt.Fprintln(os.Stderr, "  close           remove a detached tunnel")
+	fmt.Fprintln(os.Stderr, "  close           close a tunnel by name")
 	fmt.Fprintln(os.Stderr, "  run             run a command and expose its port: run [name] -- <cmd...>")
-	fmt.Fprintln(os.Stderr, "  list            list detached tunnels")
+	fmt.Fprintln(os.Stderr, "  list            list the tunnels open on this computer")
 	fmt.Fprintln(os.Stderr, "  status          show account + scope + agent + connection status")
 	fmt.Fprintln(os.Stderr, "  reload          restart the background agent with fresh credentials")
 	fmt.Fprintln(os.Stderr, "  mcp             run the MCP stdio server")
@@ -179,6 +179,12 @@ func serveCmd(args []string) {
 	}
 
 	e := edge.New(cfg, Version, tokens, certMgr)
+	sockets, err := edge.InheritedSockets()
+	if err != nil {
+		slog.Error("systemd sockets", "err", err.Error())
+		os.Exit(1)
+	}
+	e.UseSockets(sockets)
 
 	// Per-request event pipeline: an always-on local file sink (OSS gets request
 	// logs for free), plus a hosted shipper that tails it to the control plane.

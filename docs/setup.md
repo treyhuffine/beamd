@@ -650,32 +650,24 @@ make build
 sudo cp bin/beamd /usr/local/bin/
 sudo setcap cap_net_bind_service=+ep /usr/local/bin/beamd
 
-# Create a systemd unit.
-sudo tee /etc/systemd/system/beamd.service >/dev/null <<EOF
-[Unit]
-Description=Beamd edge server
-After=network.target
+# Create the systemd units: one holds the ports, one runs beamd. Together they
+# let you restart without failing a visitor (docs/restarts.md).
+sudo cp example/systemd/beamd.socket example/systemd/beamd.service /etc/systemd/system/
 
-[Service]
-Type=simple
-User=root
-Environment=BEAMD_DNS_PROVIDER_CREDS=YOUR_CF_TOKEN
-# QUIC is permanently default-off for self-hosted edges; explicitly set false
-# only when opting this edge into QUIC.
-Environment=BEAMD_DISABLE_QUIC=true
+# QUIC is permanently default-off for self-hosted edges. If you set
+# disable_quic: false, keep the ListenDatagram line this removes.
+sudo sed -i '/^ListenDatagram=/d' /etc/systemd/system/beamd.socket
+
+sudo tee /etc/beamd/.env >/dev/null <<EOF
+BEAMD_DNS_PROVIDER_CREDS=YOUR_CF_TOKEN
 # Optional: TCP receive window per request in bytes (262144–16777216). Unset, the
 # edge picks the largest one up to 4 MiB that fits its memory.
-# Environment=BEAMD_YAMUX_STREAM_WINDOW_BYTES=4194304
-ExecStart=/usr/local/bin/beamd serve --config /etc/beamd/beamd.yaml
-Restart=on-failure
-RestartSec=2s
-
-[Install]
-WantedBy=multi-user.target
+# BEAMD_YAMUX_STREAM_WINDOW_BYTES=4194304
 EOF
+sudo chmod 600 /etc/beamd/.env
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now beamd
+sudo systemctl enable --now beamd.socket beamd
 sudo systemctl status beamd
 ```
 

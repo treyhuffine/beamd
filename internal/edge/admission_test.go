@@ -758,6 +758,7 @@ func TestGracefulShutdownAllowsAlreadyAdmittedProxyToOpenStream(t *testing.T) {
 	stream := newAdmissionStream()
 	transport := &admissionSession{stream: stream}
 	e, sess := newAdmissionEdge(transport, 1, 1)
+	e.draining = make(chan struct{})
 	e.shutdown = make(chan struct{})
 	e.shutdownDone = make(chan struct{})
 

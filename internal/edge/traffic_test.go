@@ -110,12 +110,13 @@ func TestShutdownJoinsStreamTrafficBeforeFinalFlush(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bandwidth.json")
 	e := &Edge{
 		sessions:     make(map[*Session]struct{}),
-		pubSrvs:      make(map[*http.Server]struct{}),
+		pubSrvs:      make(map[*http.Server]*atomic.Bool),
 		rawConns:     make(map[net.Conn]struct{}),
 		preauth:      make(map[tunnel.Session]struct{}),
 		hijacked:     make(map[net.Conn]struct{}),
 		metrics:      newMetrics(),
 		traffic:      newTrafficStore(path),
+		draining:     make(chan struct{}),
 		shutdown:     make(chan struct{}),
 		shutdownDone: make(chan struct{}),
 	}
