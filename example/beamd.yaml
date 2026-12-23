@@ -76,6 +76,10 @@ max_tunnels_per_token: 0            # 0 or negative = unlimited; positive = cap
 # consumer app. Off by default — an app's own framing policy is kept.
 preview_embed: false
 
+# Where a visit to the bare base_domain goes, path included. Links have their
+# own hostnames and aren't affected. Leave it out and the base domain answers 404.
+# home_url: https://example.com
+
 # Hosted-deployment only: advertise device-code login endpoints at
 # /.well-known/beam-auth. The CLI's `beamd login` (no --token)
 # fetches this and runs the browser-based flow against the URLs below.

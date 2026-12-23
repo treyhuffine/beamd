@@ -1617,6 +1617,44 @@ func TestMetrics_DisabledWithoutToken(t *testing.T) {
 	}
 }
 
+// home_url sends visits to the bare base domain to the operator's site. The
+// health page and tunnels, which have their own hostnames, are not affected.
+func TestHomeURL_RedirectsOnlyTheBaseDomain(t *testing.T) {
+	_, edgeAddr := startEdgeCfg(t, map[string]string{"T1": "turing"}, func(c *config.Server) {
+		c.HomeURL = "https://example.com"
+	})
+	c := connectClient(t, edgeAddr, "T1")
+	if _, err := c.Register("api", startDummyApp(t, "api")); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		host, path string
+		status     int
+		location   string
+	}{
+		{testBaseDomain, "/", http.StatusFound, "https://example.com/"},
+		{testBaseDomain, "/abuse?x=1", http.StatusFound, "https://example.com/abuse"},
+		{testBaseDomain, "/.well-known/security.txt", http.StatusFound, "https://example.com/.well-known/security.txt"},
+		{testBaseDomain, "//evil.test/x", http.StatusFound, "https://example.com//evil.test/x"},
+		{testBaseDomain, "/healthz", http.StatusOK, ""},
+		{testBaseDomain, "/metrics", http.StatusUnauthorized, ""}, // still asks for its token
+		{"nothing.turing." + testBaseDomain, "/abuse", http.StatusNotFound, ""},
+		{"api.turing." + testBaseDomain, "/hello", http.StatusOK, ""},
+	} {
+		hc := publicHTTPSClient(edgeAddr, tc.host)
+		hc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		resp, err := hc.Get("https://" + tc.host + tc.path)
+		if err != nil {
+			t.Fatalf("%s%s: %v", tc.host, tc.path, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status || resp.Header.Get("Location") != tc.location {
+			t.Errorf("%s%s = %d to %q, want %d to %q", tc.host, tc.path, resp.StatusCode, resp.Header.Get("Location"), tc.status, tc.location)
+		}
+	}
+}
+
 // SEC-7: the edge must refuse a TLS handshake below 1.2 (proves MinVersion is
 // enforced, not just that 1.2+ still works).
 func TestEdge_RefusesTLSBelow12(t *testing.T) {
