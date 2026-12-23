@@ -91,7 +91,7 @@ beamd close web
 `healthy` describes the connection to the edge. A healthy tunnel can still
 lead to a stopped app.
 
-After 0.0.12 the list also has tunnels held by `beamd open` or `beamd run` in a
+From 0.0.13 on, the list also has tunnels held by `beamd open` or `beamd run` in a
 terminal, with `"foreground": true`. Closing one of those stops its command, and
 for `beamd run` the dev server too.
 

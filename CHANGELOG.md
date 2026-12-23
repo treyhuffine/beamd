@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-23
+
 ### Added
 
 - **`beamd list` shows every tunnel your account has open on this computer**,
