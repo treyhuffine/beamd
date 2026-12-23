@@ -518,11 +518,11 @@ func splitRunArgs(args []string) (runArgs, cmdArgs []string, ok bool) {
 // whole process group) on Ctrl-C or when the command exits. The name is
 // optional — it falls through the naming ladder when omitted.
 //
-// Usage: beamd run [name] [--as L|--from S] [-p prof] [--port N] [--json] -- <cmd...>
+// Usage: beamd run [name] [--as L|--from S] [--port N] [--json] -- <cmd...>
 func runCmd(args []string) {
 	runArgs, cmdArgs, ok := splitRunArgs(args)
 	if !ok {
-		fmt.Fprintln(os.Stderr, "usage: beamd run [name] [--as label | --from src] [-p profile] [--port N] [--json] -- <command> [args...]")
+		fmt.Fprintln(os.Stderr, "usage: beamd run [name] [--as label | --from src] [--port N] [--json] -- <command> [args...]")
 		os.Exit(2)
 	}
 
@@ -795,7 +795,7 @@ func closeCmd(args []string) {
 	_ = fs.Parse(hoistFlags(args, clientFlagValueNames()))
 
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: beamd close <name> [-p profile] [--json]")
+		fmt.Fprintln(os.Stderr, "usage: beamd close <name> [--json]")
 		os.Exit(2)
 	}
 	name := fs.Arg(0)
