@@ -5,6 +5,25 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- **Unlimited self-hosted tunnels by default.** Zero or any negative
+  `max_tunnels_per_token` means unlimited; a positive value sets a cap.
+  Existing explicit `25` keeps that cap: remove it or set it to `0` and
+  restart. Earlier releases (and docs) treated zero/negative values as 25.
+  `beamd init` and the example now write 0. `BEAMD_MAX_TUNNELS_PER_TOKEN`
+  overrides YAML and is forwarded by the example Docker Compose file.
+- Self-hosted workspaces can use the full edge capacity. HTTP token stores
+  retain 75% per-workspace defaults and a safe 25-tunnel fallback when neither
+  a positive grant nor a positive configured quota is present.
+- The resource defaults remain **64 connected clients and 256 streams** on
+  every machine. Receive windows continue to size from the memory budget.
+  Per-client stream, login, handshake and request-body guards remain.
+- Self-hosted `over_limit` errors name the setting to raise. When workspace
+  and total client capacity match, the hint points to `max_sessions_total`.
+- Added idle-client measurements and a recommendation-only hosted runbook for
+  1000 total / 250 clients per workspace. No server settings change on release.
+
 ## [0.0.12] - 2026-12-22
 
 ### Added

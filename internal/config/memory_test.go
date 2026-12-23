@@ -189,9 +189,49 @@ func TestDefaultsStartOnASmallMachine(t *testing.T) {
 				t.Errorf("%d MiB, QUIC off %v: %v", mib, disableQUIC, err)
 				continue
 			}
+			if cfg.MaxSessionsTotal != 64 || cfg.MaxStreamsTotal != 256 || cfg.MaxSessionsPerWorkspace != 64 || cfg.MaxStreamsPerWorkspace != 256 {
+				t.Fatalf("%d MiB: real defaults changed: clients=%d/%d streams=%d/%d", mib, cfg.MaxSessionsTotal, cfg.MaxSessionsPerWorkspace, cfg.MaxStreamsTotal, cfg.MaxStreamsPerWorkspace)
+			}
 			if yamux, quic := heldAtWorst(cfg); mib >= 256 && max(yamux, quic) > mib<<20/2 {
 				t.Errorf("%d MiB, QUIC off %v: windows can take %d or %d MiB", mib, disableQUIC, yamux>>20, quic>>20)
 			}
 		}
+	}
+}
+
+func TestUpgradeConfigurationsKeepLoading(t *testing.T) {
+	real := machineMemory
+	t.Cleanup(func() { machineMemory = real })
+	for _, tt := range []struct {
+		name   string
+		memory int64
+		yaml   string
+		window int64
+	}{
+		{"workspace streams", 2 << 30, "max_streams_per_workspace: 192\n", 0},
+		{"workspace clients", 256 << 20, "max_sessions_per_workspace: 48\n", 0},
+		{"8 MiB window", 8 << 30, "", 8 << 20},
+		{"16 MiB window", 16 << 30, "", 16 << 20},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			machineMemory = func() int64 { return tt.memory }
+			for _, store := range []string{"file:./tokens.json", "https://control.test/verify-token"} {
+				body := strings.ReplaceAll(validServerYAML, "file:./tokens.json", store) + tt.yaml
+				cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", body))
+				if err != nil {
+					t.Fatalf("%s: %v", store, err)
+				}
+				if tt.window > 0 {
+					// serve applies the manual window after LoadServer finalizes.
+					cfg.YamuxStreamWindowBytes = tt.window
+					if err := cfg.FinalizeRuntime(); err != nil {
+						t.Fatalf("%s manual window: %v", store, err)
+					}
+				}
+				if cfg.MaxStreamsTotal != 256 || cfg.MaxSessionsTotal != 64 {
+					t.Fatalf("unexpected totals: %+v", cfg)
+				}
+			}
+		})
 	}
 }

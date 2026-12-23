@@ -445,7 +445,7 @@ func TestRegister_PerSlugTunnelCapReturnsOverLimit(t *testing.T) {
 	}
 	if _, err := c.Register("c", port); err == nil {
 		t.Fatal("third register should have failed with over_limit")
-	} else if want := `over_limit: workspace "turing" has 2 open tunnels and its limit is 2. Close one to open another`; !strings.Contains(err.Error(), want) {
+	} else if want := `over_limit: workspace "turing" has 2 open tunnels and its limit is 2. Close one to open another. The server operator can set max_tunnels_per_token to 0 for unlimited tunnels`; !strings.Contains(err.Error(), want) {
 		t.Errorf("err = %v, want %q", err, want)
 	}
 }

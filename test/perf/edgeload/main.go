@@ -50,6 +50,7 @@ var (
 	verifyTime = flag.Duration("verify-time", 80*time.Millisecond, "how long the fake web app takes to check a credential")
 	delay      = flag.Duration("delay", 0, "extra delay on everything sent to the edge, which adds that much to every round trip (Linux, root)")
 	label      = flag.String("label", "", "name for this run in the results")
+	idleRate   = flag.Int("idle-rate", 50, "idle scenario: requests per second across all clients; 0 for keepalives only")
 	out        = flag.String("out", "results.jsonl", "file to append the result to")
 )
 
@@ -235,6 +236,9 @@ type tunnel struct {
 // connectAll connects n clients, each with one tunnel, and spreads them over
 // the workspaces.
 func connectAll(n, port int) ([]tunnel, error) {
+	if n == 0 {
+		return nil, nil
+	}
 	groups := *workspaces
 	if groups == 0 {
 		groups = n
@@ -461,6 +465,12 @@ func (s *sampler) report(r result) {
 
 // idle: many connected clients and a trickle of requests.
 func idle(r result, s *sampler, port int) error {
+	time.Sleep(3 * time.Second)
+	baseline, err := readStats()
+	if err != nil {
+		return err
+	}
+	r["baseline_rss_mib"] = baseline.RSS
 	started := time.Now()
 	tunnels, err := connectAll(*clients, port)
 	r["clients"], r["connect_seconds"] = *clients, round(time.Since(started).Seconds())
@@ -471,8 +481,16 @@ func idle(r result, s *sampler, port int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), *duration)
 	defer cancel()
 	s.begin()
-	r["pings"] = pingAll(ctx, tunnels, 50).summary()
+	if *clients > 0 && *idleRate > 0 {
+		r["pings"] = pingAll(ctx, tunnels, *idleRate).summary()
+	} else {
+		<-ctx.Done()
+	}
 	s.end()
+	r["rss_delta_mib"] = s.idleRSS - baseline.RSS
+	r["idle_rate"] = *idleRate
+	r["measured_seconds"] = s.measuredFor
+	r["edge_cpu_seconds"] = s.edgeCPU
 	for _, t := range tunnels {
 		if d := t.client.Diagnostics(); d.ReconnectCount > 0 {
 			return fmt.Errorf("a client was disconnected: %s", d.LastCloseReason)

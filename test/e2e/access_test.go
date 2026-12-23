@@ -418,14 +418,14 @@ func TestCapacity_WorkspaceClientLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := `over_limit — workspace "acme" already has 2 connected clients, its limit. Stop one, or open tunnels with "beamd open -d" so they share one connection`
+	want := `over_limit — workspace "acme" already has 2 connected clients, its limit. Stop one, or open tunnels with "beamd open -d" so they share one connection. The server operator can raise max_sessions_per_workspace if memory allows`
 	if err := connect("T1"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("third client of a workspace = %v, want %q", err, want)
 	}
 	if err := connect("T2"); err != nil {
 		t.Errorf("another workspace was locked out: %v", err)
 	}
-	want = "over_limit — the edge has no room for another client right now. Try again in a minute"
+	want = "over_limit — the edge has no room for another client right now. Try again in a minute. The server operator can raise max_sessions_total if memory allows"
 	if err := connect("T2"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("client over the edge's total = %v, want %q", err, want)
 	}
@@ -482,4 +482,37 @@ func TestAccess_RenameSharesWorkspaceLimits(t *testing.T) {
 	if _, err := personal.Register("mine", port); err != nil {
 		t.Fatalf("unrelated workspace lost its slot: %v", err)
 	}
+}
+
+// The same omitted grant means no tunnel quota locally and a conservative
+// fallback remotely. Exercise real registration, not just the resolved number.
+func TestTunnelQuota_UnlimitedSelfHostedAndSafeHostedFallback(t *testing.T) {
+	port := startDummyApp(t, "quota")
+	t.Run("self hosted", func(t *testing.T) {
+		_, addr := startEdgeCfg(t, map[string]string{"T": "acme"}, func(cfg *config.Server) { cfg.MaxTunnelsPerToken = 0 })
+		c := connectClient(t, addr, "T")
+		for i := range 30 {
+			if _, err := c.Register(fmt.Sprintf("t%d", i), port); err != nil {
+				t.Fatalf("tunnel %d: %v", i, err)
+			}
+		}
+	})
+	t.Run("hosted omitted max_tunnels", func(t *testing.T) {
+		app := startWebApp(t, `{"slug":"acme"}`)
+		store := auth.NewHTTPStore(app.URL+"/api/internal/verify-token", "fixture")
+		_, addr := startEdgeStore(t, store, testRecheck, func(cfg *config.Server) {
+			cfg.TokenStore = app.URL + "/api/internal/verify-token"
+			cfg.MaxTunnelsPerToken = 0
+		})
+		c := connectClient(t, addr, "T")
+		for i := range 25 {
+			if _, err := c.Register(fmt.Sprintf("t%d", i), port); err != nil {
+				t.Fatalf("tunnel %d: %v", i, err)
+			}
+		}
+		app.waitForChecks(t, 2)
+		if _, err := c.Register("excess", port); err == nil || !strings.Contains(err.Error(), "its limit is 25") {
+			t.Fatalf("26th tunnel = %v", err)
+		}
+	})
 }

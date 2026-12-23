@@ -350,8 +350,12 @@ keeps working unchanged.
 **`max_tunnels`** is optional: a positive integer, how many tunnels that
 workspace may have open at once. The control plane decides the number and the
 edge enforces it, counting every client the workspace has connected. Without it
-the edge uses its own `max_tunnels_per_token` (default 25). For a plan sold as
-unlimited, send a high safety limit.
+the edge uses a positive configured `max_tunnels_per_token`, otherwise 25.
+This remote-store fallback is deliberately separate from the self-hosted
+default (0, unlimited), so an omitted grant cannot silently uncap Free. For a
+plan sold as unlimited, the current contract still requires a high safety
+limit; see [the client-capacity proposal](connected-client-capacity.md) for
+separate connection guards and a proposed per-plan contract.
 
 **`workspace_id`** is an optional stable identifier. Send the same value for
 the workspace's API keys, login scopes and retained aliases. The edge groups

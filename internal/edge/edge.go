@@ -1099,11 +1099,11 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 	case errors.Is(err, errWorkspaceFull):
 		reject(proto.CodeOverLimit, fmt.Sprintf(
 			"%s already has %d connected clients, its limit. Stop one, or open tunnels with \"beamd open -d\" so they share one connection",
-			workspaceName(slug), e.cfg.MaxSessionsPerWorkspace), tunnel.CloseCapacity)
+			workspaceName(slug), e.cfg.MaxSessionsPerWorkspace)+e.capacityHint("max_sessions_per_workspace"), tunnel.CloseCapacity)
 		return
 	case errors.Is(err, errEdgeFull):
 		reject(proto.CodeOverLimit,
-			"the edge has no room for another client right now. Try again in a minute", tunnel.CloseCapacity)
+			"the edge has no room for another client right now. Try again in a minute"+e.capacityHint("max_sessions_total"), tunnel.CloseCapacity)
 		return
 	default:
 		_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
@@ -1392,7 +1392,7 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 			return "", &proto.Error{
 				Type: proto.TypeError, Code: proto.CodeOverLimit,
 				Message: fmt.Sprintf("%s has %d open tunnels and its limit is %d. Close one to open another",
-					workspaceName(sess.slug), live, limit),
+					workspaceName(sess.slug), live, limit) + e.capacityHint("max_tunnels_per_token"),
 			}
 		}
 	}

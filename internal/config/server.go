@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 
@@ -39,8 +40,8 @@ type Server struct {
 	MaxTunnelsPerToken int    `yaml:"max_tunnels_per_token"`
 
 	// Transport admission limits. These are concurrency limits, not bandwidth
-	// limits. The per-workspace limits keep one slug from taking every slot;
-	// left at zero they are three quarters of the matching total.
+	// limits. Zero workspace limits use the whole total on self-hosted edges,
+	// three quarters with a remote token store.
 	MaxStreamsPerSession    int `yaml:"max_streams_per_session"`
 	MaxStreamsPerWorkspace  int `yaml:"max_streams_per_workspace"`
 	MaxStreamsTotal         int `yaml:"max_streams_total"`
@@ -112,7 +113,8 @@ type Server struct {
 }
 
 const (
-	DefaultMaxTunnelsPerToken   = 25
+	DefaultMaxTunnelsPerToken   = 0 // self-hosted: no tunnel quota
+	HostedFallbackMaxTunnels    = 25
 	DefaultMaxStreamsPerSession = 128
 	DefaultMaxStreamsTotal      = 256
 	DefaultMaxPreAuthSessions   = 32
@@ -197,8 +199,8 @@ func defaultServer() *Server {
 		DisableQUIC:          true,
 		MaxStreamsPerSession: DefaultMaxStreamsPerSession,
 		MaxStreamsTotal:      DefaultMaxStreamsTotal,
-		MaxPreAuthSessions:   DefaultMaxPreAuthSessions,
 		MaxSessionsTotal:     DefaultMaxSessionsTotal,
+		MaxPreAuthSessions:   DefaultMaxPreAuthSessions,
 		StreamWaitMs:         DefaultStreamWaitMs,
 	}
 }
@@ -227,10 +229,8 @@ func LoadServer(path string) (*Server, error) {
 	if err := applyServerEnvOverrides(cfg); err != nil {
 		return nil, fmt.Errorf("environment overrides for %q: %w", path, err)
 	}
-	// Because this value started with non-zero compiled defaults, a zero here
-	// can only have been explicitly supplied by YAML or an environment
-	// override. Reject it before FinalizeRuntime applies defaults for direct
-	// test literals.
+	// Configured total, per-client and pre-auth guards must stay positive.
+	// FinalizeRuntime supplies defaults for directly constructed Server values.
 	if err := validateConfiguredPartBCapacities(cfg); err != nil {
 		return nil, fmt.Errorf("validate %q: %w", path, err)
 	}
@@ -256,8 +256,8 @@ func (s *Server) Validate() error {
 	if s.TokenStore == "" {
 		return fmt.Errorf("token_store is required")
 	}
-	if s.MaxTunnelsPerToken <= 0 {
-		s.MaxTunnelsPerToken = DefaultMaxTunnelsPerToken
+	if s.MaxTunnelsPerToken < 0 {
+		s.MaxTunnelsPerToken = 0
 	}
 	if s.DataDir == "" {
 		s.DataDir = "/var/lib/beamd"
@@ -325,10 +325,10 @@ func (s *Server) FinalizeRuntime() error {
 		s.MaxSessionsTotal = DefaultMaxSessionsTotal
 	}
 	if s.MaxStreamsPerWorkspace == 0 {
-		s.MaxStreamsPerWorkspace = workspaceShare(s.MaxStreamsTotal)
+		s.MaxStreamsPerWorkspace = s.workspaceCapacity(s.MaxStreamsTotal)
 	}
 	if s.MaxSessionsPerWorkspace == 0 {
-		s.MaxSessionsPerWorkspace = workspaceShare(s.MaxSessionsTotal)
+		s.MaxSessionsPerWorkspace = s.workspaceCapacity(s.MaxSessionsTotal)
 	}
 	if s.StreamWaitMs == 0 {
 		s.StreamWaitMs = DefaultStreamWaitMs
@@ -378,6 +378,19 @@ func (s *Server) FinalizeRuntime() error {
 // workspaceShare is the default per-workspace limit: most of the capacity, but
 // never all of it once there is enough to share.
 func workspaceShare(total int) int { return total - total/4 }
+
+// Hosted reports whether credentials come from a remote control plane. Login
+// discovery is optional, so it must not decide quota or fairness defaults.
+func (s *Server) Hosted() bool {
+	return strings.HasPrefix(s.TokenStore, "http://") || strings.HasPrefix(s.TokenStore, "https://")
+}
+
+func (s *Server) workspaceCapacity(total int) int {
+	if s.Hosted() {
+		return workspaceShare(total)
+	}
+	return total
+}
 
 // sizeWindows fits the receive windows into the transport memory budget. A
 // window is the data a client may send on one stream before the edge has passed
@@ -553,6 +566,7 @@ func applyServerEnvOverrides(s *Server) error {
 		name string
 		dst  *int
 	}{
+		{"BEAMD_MAX_TUNNELS_PER_TOKEN", &s.MaxTunnelsPerToken},
 		{"BEAMD_MAX_STREAMS_PER_SESSION", &s.MaxStreamsPerSession},
 		{"BEAMD_MAX_STREAMS_PER_WORKSPACE", &s.MaxStreamsPerWorkspace},
 		{"BEAMD_MAX_STREAMS_TOTAL", &s.MaxStreamsTotal},

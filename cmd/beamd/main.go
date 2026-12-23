@@ -416,7 +416,7 @@ dns_provider_creds: ""         # set via BEAMD_DNS_PROVIDER_CREDS env
 token_store: %q
 data_dir: %s
 
-max_tunnels_per_token: 25
+max_tunnels_per_token: 0       # unlimited; set a positive number to cap tunnels
 max_request_body_bytes: 33554432
 `,
 		*baseDomain, *edgeIPv4, *edgeIPv6, *acmeEmail, *dnsProvider,

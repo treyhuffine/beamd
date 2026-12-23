@@ -1,5 +1,11 @@
 # Production stream-capacity finding
 
+For the proposed higher client guards and self-hosted defaults after v0.0.12,
+see [connected-client capacity](connected-client-capacity.md). The live values
+below remain the historical deployment record until a separately approved
+server change.
+
+
 Status: beamd.run allows 128 streams per client, 256 per workspace and 1,024 in
 total since 2026-12-22 (`433439b`), and requests wait briefly for a free slot.
 See [Hosted settings](#hosted-settings). Before that it allowed 128 per client

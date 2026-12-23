@@ -48,7 +48,7 @@ func TestLoadServer_Valid(t *testing.T) {
 	}
 	if cfg.MaxStreamsPerSession != 128 || cfg.MaxStreamsTotal != 256 ||
 		cfg.MaxPreAuthSessions != 32 || cfg.MaxSessionsTotal != 64 ||
-		cfg.MaxStreamsPerWorkspace != 192 || cfg.MaxSessionsPerWorkspace != 48 ||
+		cfg.MaxStreamsPerWorkspace != 256 || cfg.MaxSessionsPerWorkspace != 64 ||
 		cfg.StreamWaitMs != 2000 {
 		t.Errorf("Part B defaults not applied: %+v", cfg)
 	}
@@ -172,6 +172,7 @@ func TestLoadServer_ExplicitFalseOverridesDefault(t *testing.T) {
 func TestLoadServer_PartBPresentEmptyEnvFails(t *testing.T) {
 	for _, name := range []string{
 		"BEAMD_LISTEN_QUIC",
+		"BEAMD_MAX_TUNNELS_PER_TOKEN",
 		"BEAMD_DISABLE_QUIC",
 		"BEAMD_MAX_STREAMS_PER_SESSION",
 		"BEAMD_MAX_STREAMS_TOTAL",
@@ -448,5 +449,31 @@ func TestLoadServer_WarnsOnLooseInlineCreds(t *testing.T) {
 	// Creds via env only (no inline field) — the loose file has no secret.
 	if out := capture(t, 0o644, validServerYAML, "cf-secret-token"); strings.Contains(out, "dns_provider_creds") {
 		t.Errorf("env-provided creds should NOT warn on a loose file, log was: %q", out)
+	}
+}
+
+func TestLoadServer_TunnelQuota(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  int
+	}{{"", 0}, {"0", 0}, {"-1", 0}, {"-25", 0}, {"25", 25}, {"100", 100}} {
+		body := strings.ReplaceAll(validServerYAML, "max_tunnels_per_token: 25\n", "")
+		if tt.value != "" {
+			body += "max_tunnels_per_token: " + tt.value + "\n"
+		}
+		cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.MaxTunnelsPerToken != tt.want {
+			t.Fatalf("%q = %d, want %d", tt.value, cfg.MaxTunnelsPerToken, tt.want)
+		}
+	}
+	for _, value := range []string{"0", "-1", "-25"} {
+		t.Setenv("BEAMD_MAX_TUNNELS_PER_TOKEN", value)
+		cfg, err := LoadServer(writeFile(t, t.TempDir(), "beamd.yaml", validServerYAML))
+		if err != nil || cfg.MaxTunnelsPerToken != 0 {
+			t.Fatalf("env %s = %+v, %v", value, cfg, err)
+		}
 	}
 }
