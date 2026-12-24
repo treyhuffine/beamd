@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-24
+
 ### Fixed
 
 - **A link opened with `beamd open -d` stays open until you close it.** It used
@@ -28,7 +30,6 @@ All notable changes to beamd are documented here. The format is based on
   the computer. After an update, `beamd status` and `beamd open -d` point out an
   agent that still runs the old version.
 - The edge logs the version of each client that connects.
-
 - **The base domain can lead to your site.** Set `home_url` and a visit to the
   bare `base_domain` goes there with its path, so someone who looks up the
   domain behind a link can find who runs it and where to report abuse.
