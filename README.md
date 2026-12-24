@@ -388,6 +388,7 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `data_dir` | defaults to `/var/lib/beamd` | Where beamd persists state — cert cache, ACME account, and per-tunnel bandwidth totals (`bandwidth.json`) |
 | `max_tunnels_per_token` | defaults to 0 (unlimited) | Self-hosted tunnel quota across all clients of a workspace. Zero or negative = unlimited; positive = cap. An explicit existing 25 stays 25. HTTP token stores use the grant's positive `max_tunnels`, then a positive configured cap, otherwise a safe fallback of 25 |
 | `max_request_body_bytes` | defaults to 32 MiB (`33554432`) | Per-request public body cap; oversized requests get HTTP 413. Set `-1` to disable |
+| `home_url` | no | Where a visit to the bare `base_domain` goes, path included. With `https://example.com`, `/abuse` on the base domain leads to `https://example.com/abuse`. Empty answers 404 |
 | `preview_embed` | defaults to false | Strip `X-Frame-Options` + CSP `frame-ancestors` from tunnel responses so previews embed cross-origin in an iframe |
 
 ### Capacity

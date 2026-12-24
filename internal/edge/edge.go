@@ -1751,6 +1751,14 @@ func (e *Edge) handler(w http.ResponseWriter, r *http.Request) {
 		e.handleAuthDiscovery(w, r)
 		return
 	}
+	if e.cfg.HomeURL != "" && e.isBaseHost(r.Host) {
+		path := r.URL.EscapedPath()
+		if !strings.HasPrefix(path, "/") {
+			path = "/"
+		}
+		http.Redirect(w, r, e.cfg.HomeURL+path, http.StatusFound)
+		return
+	}
 
 	rr := &responseRecorder{ResponseWriter: w, openEnded: finishRequest, lastResponse: e.isDraining}
 	start := time.Now()

@@ -5,6 +5,12 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **The base domain can lead to your site.** Set `home_url` and a visit to the
+  bare `base_domain` goes there with its path, so someone who looks up the
+  domain behind a link can find who runs it and where to report abuse.
+
 ## [0.0.13] - 2026-12-23
 
 ### Added

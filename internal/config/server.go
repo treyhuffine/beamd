@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -65,6 +66,11 @@ type Server struct {
 	// `Authorization: Bearer <token>`. Never blank-and-public — the dump is
 	// cross-tenant sensitive.
 	MetricsToken string `yaml:"metrics_token"`
+
+	// HomeURL is where a visit to the bare base domain goes, path included, so
+	// someone who looks up the domain behind a link finds the operator's site and
+	// its /abuse page. Empty = the base domain answers 404.
+	HomeURL string `yaml:"home_url"`
 
 	// DataDir is where beamd persists state (cert cache, ACME
 	// account, etc.). Created if missing.
@@ -277,6 +283,16 @@ func (s *Server) Validate() error {
 		// renders.
 		return fmt.Errorf("url_shape %q is not supported (use %q, %q, or %q)",
 			s.URLShape, naming.ShapeHyphen, naming.ShapeSubdomain, naming.ShapeFlat)
+	}
+	if s.HomeURL != "" {
+		u, err := url.Parse(s.HomeURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("home_url %q must be a full address such as https://example.com", s.HomeURL)
+		}
+		if strings.EqualFold(u.Hostname(), s.BaseDomain) {
+			return fmt.Errorf("home_url %q is the base domain itself, so visits would loop", s.HomeURL)
+		}
+		s.HomeURL = strings.TrimRight(s.HomeURL, "/")
 	}
 	switch s.RequestLog.IPMode {
 	case "", "truncate", "off":
@@ -511,6 +527,7 @@ func applyServerEnvOverrides(s *Server) error {
 		{"BEAMD_TOKEN_STORE", &s.TokenStore},
 		{"BEAMD_DATA_DIR", &s.DataDir},
 		{"BEAMD_METRICS_TOKEN", &s.MetricsToken},
+		{"BEAMD_HOME_URL", &s.HomeURL},
 	}
 	for _, item := range legacyStringEnvs {
 		if v := os.Getenv(item.name); v != "" {

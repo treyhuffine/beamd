@@ -477,3 +477,30 @@ func TestLoadServer_TunnelQuota(t *testing.T) {
 		}
 	}
 }
+
+func TestHomeURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                       "",
+		"https://example.com/":   "https://example.com",
+		"https://example.com/us": "https://example.com/us",
+		"example.com":            "error",
+		"https://":               "error",
+		"https://example.com?a":  "error",
+		"https://Beam.test/home": "error", // the base domain itself, a loop
+	} {
+		s := &Server{
+			BaseDomain: "beam.test", ListenHTTPS: ":8443", ACMEEmail: "a@example.com",
+			DNSProvider: "stub", TokenStore: "memory:", HomeURL: in,
+		}
+		err := s.Validate()
+		if want == "error" {
+			if err == nil {
+				t.Errorf("home_url %q was accepted", in)
+			}
+			continue
+		}
+		if err != nil || s.HomeURL != want {
+			t.Errorf("home_url %q = %q, %v, want %q", in, s.HomeURL, err, want)
+		}
+	}
+}
