@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,6 +88,9 @@ type Options struct {
 	// this client's access while connected, and with "" when access is back. The
 	// client keeps trying in between, but slowly.
 	OnAccessChange func(problem string)
+
+	// Version is this program's version, for the edge's log.
+	Version string
 
 	// Transport selects tcp, quic, or auto. Direct library callers retain the
 	// conservative tcp default; the CLI resolves hosted session credentials to
@@ -168,7 +172,8 @@ type Client struct {
 	baseDomain string
 	shape      string         // edge URL shape from hello_ok ("" from older edges → hyphen)
 	intended   map[string]int // name → port; the desired registration state
-	registerMu sync.Mutex     // serializes the *user-initiated* register flow
+	registered map[string]registration
+	registerMu sync.Mutex // serializes the *user-initiated* register flow
 
 	// accessProblem is why the edge is refusing this client's credentials, ""
 	// while they are good. accessChecks counts refusals, so a register that
@@ -224,23 +229,57 @@ func Connect(ctx context.Context, serverAddr, token string, opts ...Options) (*C
 		return nil, err
 	}
 
-	c := &Client{
-		serverAddr:   serverAddr,
-		token:        token,
-		opts:         o,
-		intended:     make(map[string]int),
-		closed:       make(chan struct{}),
-		retryNow:     make(chan struct{}, 1),
-		handlerSlots: make(chan struct{}, maxStreamHandlers),
-		quicDialer:   tunnel.NewQUICDialer(),
-	}
-
+	c := newClient(serverAddr, token, o)
 	if err := c.connectOnce(ctx, true); err != nil {
 		return nil, err
 	}
 
 	go c.manage()
 	return c, nil
+}
+
+// registration is what the edge last answered for a name, and on which session.
+type registration struct {
+	url  string
+	sess *session
+}
+
+// Tunnel is one name this client keeps registered.
+type Tunnel struct {
+	Name string
+	Port int
+	URL  string // as the edge last gave it
+	Up   bool   // registered on the current session
+}
+
+// Resume returns a client for tunnels that an earlier one had open. Unlike
+// Connect it doesn't wait for the edge, which may be out of reach when a
+// computer has just started: it returns at once and keeps trying.
+func Resume(serverAddr, token string, tunnels []Tunnel, o Options) (*Client, error) {
+	if err := o.applyDefaults(); err != nil {
+		return nil, err
+	}
+	c := newClient(serverAddr, token, o)
+	for _, t := range tunnels {
+		c.intended[t.Name] = t.Port
+		c.registered[t.Name] = registration{url: t.URL}
+	}
+	go c.manage()
+	return c, nil
+}
+
+func newClient(serverAddr, token string, o Options) *Client {
+	return &Client{
+		serverAddr:   serverAddr,
+		token:        token,
+		opts:         o,
+		intended:     make(map[string]int),
+		registered:   make(map[string]registration),
+		closed:       make(chan struct{}),
+		retryNow:     make(chan struct{}, 1),
+		handlerSlots: make(chan struct{}, maxStreamHandlers),
+		quicDialer:   tunnel.NewQUICDialer(),
+	}
 }
 
 // IsHealthy reports whether the client currently has an active session.
@@ -504,6 +543,7 @@ func (c *Client) doRegisterOnSessionUntil(
 		if r.registered == nil {
 			return "", fmt.Errorf("nil register reply")
 		}
+		c.markUp(s, name, r.registered.URL)
 		return r.registered.URL, nil
 	case <-c.closed:
 		return "", fmt.Errorf("client closed")
@@ -517,6 +557,7 @@ func (c *Client) doRegisterOnSessionUntil(
 				return "", fmt.Errorf("%s: %s", r.err.Code, r.err.Message)
 			}
 			if r.registered != nil {
+				c.markUp(s, name, r.registered.URL)
 				return r.registered.URL, nil
 			}
 		default:
@@ -525,6 +566,15 @@ func (c *Client) doRegisterOnSessionUntil(
 	case <-timer.C:
 		return "", fmt.Errorf("register %q: timeout after %s", name, c.opts.RegisterTimeout)
 	}
+}
+
+func (c *Client) markUp(s *session, name, url string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.registered == nil {
+		c.registered = make(map[string]registration)
+	}
+	c.registered[name] = registration{url: url, sess: s}
 }
 
 func sessionUnavailable(s *session) bool {
@@ -544,6 +594,7 @@ func sessionUnavailable(s *session) bool {
 func (c *Client) Unregister(name string) error {
 	c.mu.Lock()
 	delete(c.intended, name)
+	delete(c.registered, name)
 	s := c.sess
 	c.mu.Unlock()
 	if s == nil {
@@ -552,8 +603,23 @@ func (c *Client) Unregister(name string) error {
 	return s.write(&proto.Unregister{Type: proto.TypeUnregister, Name: name})
 }
 
+// Tunnels returns every tunnel the caller has asked for, by name, and whether
+// each is up right now.
+func (c *Client) Tunnels() []Tunnel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	connected := c.sess != nil && !c.sess.transport.IsClosed()
+	out := make([]Tunnel, 0, len(c.intended))
+	for name, port := range c.intended {
+		r := c.registered[name]
+		out = append(out, Tunnel{Name: name, Port: port, URL: r.url, Up: connected && r.sess == c.sess})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // Intended returns a snapshot of (name → port) the caller has asked
-// to expose. Used by the daemon's /list endpoint.
+// to expose.
 func (c *Client) Intended() map[string]int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -744,11 +810,12 @@ func (c *Client) negotiateCandidate(
 	}
 
 	if err := proto.Write(control, &proto.Hello{
-		Type:         proto.TypeHello,
-		Token:        c.token,
-		Scope:        c.opts.Scope,
-		MaxStreams:   maxStreamHandlers,
-		ProtoVersion: proto.ProtoVersion,
+		Type:          proto.TypeHello,
+		Token:         c.token,
+		Scope:         c.opts.Scope,
+		ClientVersion: c.opts.Version,
+		MaxStreams:    maxStreamHandlers,
+		ProtoVersion:  proto.ProtoVersion,
 	}); err != nil && !transport.IsClosed() {
 		// An edge that refuses the hello closes right after answering, and over
 		// TCP that close can fail this write although the hello got through. So
@@ -1001,7 +1068,7 @@ func (c *Client) installSession(s *session, hok proto.HelloOK, first bool) error
 		return fmt.Errorf("client closed")
 	default:
 	}
-	if first {
+	if first || c.slug == "" {
 		c.slug = hok.Slug
 		c.baseDomain = hok.BaseDomain
 		c.shape = hok.Shape
@@ -1038,8 +1105,11 @@ func (c *Client) manage() {
 		s := c.sess
 		c.mu.Unlock()
 		if s == nil {
-			// Should not happen — Connect populates it. Bail.
-			return
+			// Resume starts without a session.
+			if !c.reconnect(c.opts.ReconnectInitial, c.opts.ReconnectMax, true) {
+				return
+			}
+			continue
 		}
 		select {
 		case <-c.closed:
@@ -1071,50 +1141,58 @@ func (c *Client) manage() {
 		// preceding stream record, so CloseInfo independently triggers the
 		// same immediate reconnect.
 		skipFirstWait := c.skipBackoff.Swap(false) || closeReason == "shutdown"
-		for {
-			if !skipFirstWait {
-				select {
-				case <-c.closed:
-					return
-				case <-c.retryNow:
-				case <-time.After(jitter(backoff, maxBackoff)):
-				}
-				backoff = min(backoff*2, maxBackoff)
-			}
-			skipFirstWait = false
+		if !c.reconnect(backoff, maxBackoff, skipFirstWait) {
+			return
+		}
+	}
+}
 
+// reconnect tries until there is a session again and starts the replay. It
+// returns false once the client is closed.
+func (c *Client) reconnect(backoff, maxBackoff time.Duration, skipFirstWait bool) bool {
+	for {
+		if !skipFirstWait {
 			select {
 			case <-c.closed:
-				return
-			default:
+				return false
+			case <-c.retryNow:
+			case <-time.After(jitter(backoff, maxBackoff)):
 			}
-
-			c.reconnectCount.Add(1)
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := c.connectOnce(ctx, false)
-			cancel()
-			if err == nil {
-				c.setAccessProblem("")
-				// Replay in the background so manage() goes straight back to
-				// watching Session.Done — a wedged replay must never stop us from
-				// noticing the session died.
-				go c.replayLoop()
-				break
-			}
-			// A refused credential can start working again (a paused workspace
-			// is upgraded), so never give up, but settle into a slow retry. Get
-			// there gradually: edges before 0.0.12 also answer bad_token while
-			// they can't reach the web app.
-			var rejection *helloRejection
-			if errors.As(err, &rejection) && rejection.code == proto.CodeBadToken {
-				maxBackoff = c.opts.AccessRetry
-				c.setAccessProblem(rejection.message)
-				continue
-			}
-			maxBackoff = c.opts.ReconnectMax
-			backoff = min(backoff, maxBackoff)
-			slog.Warn("client: reconnect attempt failed", "err", err.Error(), "backoff", backoff)
+			backoff = min(backoff*2, maxBackoff)
 		}
+		skipFirstWait = false
+
+		select {
+		case <-c.closed:
+			return false
+		default:
+		}
+
+		c.reconnectCount.Add(1)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err := c.connectOnce(ctx, false)
+		cancel()
+		if err == nil {
+			c.setAccessProblem("")
+			// Replay in the background so manage() goes straight back to
+			// watching Session.Done — a wedged replay must never stop us from
+			// noticing the session died.
+			go c.replayLoop()
+			return true
+		}
+		// A refused credential can start working again (a paused workspace
+		// is upgraded), so never give up, but settle into a slow retry. Get
+		// there gradually: edges before 0.0.12 also answer bad_token while
+		// they can't reach the web app.
+		var rejection *helloRejection
+		if errors.As(err, &rejection) && rejection.code == proto.CodeBadToken {
+			maxBackoff = c.opts.AccessRetry
+			c.setAccessProblem(rejection.message)
+			continue
+		}
+		maxBackoff = c.opts.ReconnectMax
+		backoff = min(backoff, maxBackoff)
+		slog.Warn("client: reconnect attempt failed", "err", err.Error(), "backoff", backoff)
 	}
 }
 

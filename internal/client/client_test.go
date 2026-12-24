@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -277,5 +278,68 @@ func TestClient_MismatchedRegisteredReplyDropped(t *testing.T) {
 
 	if url, err := c.Register("api", 3000); err == nil {
 		t.Fatalf("register must time out on a mismatched-name reply, got url=%q", url)
+	}
+}
+
+// A computer that has just started may not reach the edge yet. The tunnels it
+// had open must be listed right away, as down, and come up once it can.
+func TestResumeBeforeTheEdgeIsReachable(t *testing.T) {
+	refuse := func(proto.Hello) *proto.Error {
+		return &proto.Error{Type: proto.TypeError, Code: proto.CodeAuthUnavailable, Message: "not yet"}
+	}
+	fe := newFakeEdge(t, func(ctrl tunnel.Stream, _ tunnel.Session, br *bufio.Reader, _ proto.Hello) {
+		for {
+			typ, line, err := proto.Read(br)
+			if err != nil {
+				return
+			}
+			if typ != proto.TypeRegister {
+				continue
+			}
+			var reg proto.Register
+			_ = json.Unmarshal(line, &reg)
+			if reg.Name == "taken" {
+				_ = proto.Write(ctrl, &proto.Error{Type: proto.TypeError, Code: proto.CodeNameTaken, Name: reg.Name, Message: "taken"})
+				continue
+			}
+			_ = proto.Write(ctrl, &proto.Registered{Type: proto.TypeRegistered, Name: reg.Name, URL: "https://" + reg.Name + ".new"})
+		}
+	})
+	fe.mu.Lock()
+	fe.refuse = refuse
+	fe.mu.Unlock()
+
+	c, err := Resume(fe.addr, "tok", []Tunnel{
+		{Name: "web", Port: 3000, URL: "https://web.old"},
+		{Name: "taken", Port: 4000, URL: "https://taken.old"},
+	}, Options{
+		InsecureSkipVerify: true, HeartbeatInterval: time.Hour,
+		ReconnectInitial: 10 * time.Millisecond, ReconnectMax: 20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	want := []Tunnel{{Name: "taken", Port: 4000, URL: "https://taken.old"}, {Name: "web", Port: 3000, URL: "https://web.old"}}
+	if got := c.Tunnels(); !slices.Equal(got, want) {
+		t.Fatalf("while the edge is away: %+v", got)
+	}
+	time.Sleep(50 * time.Millisecond)
+	fe.mu.Lock()
+	fe.refuse = nil
+	fe.mu.Unlock()
+
+	// One that the edge doesn't give back must not be reported as up.
+	want[1].URL, want[1].Up = "https://web.new", true
+	deadline := time.Now().Add(5 * time.Second)
+	for !slices.Equal(c.Tunnels(), want) {
+		if time.Now().After(deadline) {
+			t.Fatalf("with the edge back: %+v", c.Tunnels())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if c.Slug() != "turing" {
+		t.Errorf("slug = %q", c.Slug())
 	}
 }

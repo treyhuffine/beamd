@@ -30,22 +30,65 @@ type Daemon struct {
 	srv  *http.Server
 	lock *os.File // flock on <socket>.lock; held for the daemon's lifetime
 
-	// urls caches the public URL returned for each registered name so
-	// GET /list can answer without re-querying the edge.
-	urlsMu sync.Mutex
-	urls   map[string]string
+	stopOnce sync.Once
+	stopped  chan struct{} // closed once Shutdown has cleaned up
+
+	version string
+
+	// saved is what's on disk for this agent, nil if it doesn't keep its
+	// tunnels. Its Tunnels are filled in from the client on every save.
+	savedMu sync.Mutex
+	saved   *Saved
+	// savedSlug is the organization saved started with.
+	savedSlug string
 }
 
 func New(c *client.Client, socketPath string) *Daemon {
-	return &Daemon{
-		client: c,
-		socket: socketPath,
-		urls:   make(map[string]string),
+	return &Daemon{client: c, socket: socketPath, stopped: make(chan struct{})}
+}
+
+// SetVersion is the version reported by /healthz. Call it before Serve.
+func (d *Daemon) SetVersion(v string) { d.version = v }
+
+// Keep saves the tunnels on every change, so that the next agent can bring them
+// back. saved is what this one started from. Call it before Serve.
+func (d *Daemon) Keep(saved Saved) { d.saved, d.savedSlug = &saved, saved.Slug }
+
+// save writes the current tunnels to disk, or removes the file if there are
+// none. It fails quietly: the tunnel itself works either way.
+func (d *Daemon) save() {
+	if d.saved == nil {
+		return
+	}
+	d.savedMu.Lock()
+	defer d.savedMu.Unlock()
+	d.saved.Tunnels = d.saved.Tunnels[:0]
+	for _, t := range d.client.Tunnels() {
+		d.saved.Tunnels = append(d.saved.Tunnels, SavedTunnel{Name: t.Name, Port: t.Port, URL: t.URL})
+	}
+	var err error
+	if len(d.saved.Tunnels) == 0 {
+		err = ForgetSaved(d.socket)
+	} else {
+		d.saved.Slug = d.slug()
+		err = d.saved.Save(d.socket)
+	}
+	if err != nil {
+		slog.Warn("tunnels not saved; they won't come back by themselves", "err", err.Error())
 	}
 }
 
+// slug is the organization the agent is connected to, or until it has reached
+// the edge, the one its saved tunnels are in.
+func (d *Daemon) slug() string {
+	if slug := d.client.Slug(); slug != "" {
+		return slug
+	}
+	return d.savedSlug
+}
+
 // Serve binds the unix socket (0600) and serves the HTTP API. Blocks
-// until Shutdown is called or the listener fails.
+// until Shutdown is done or the listener fails.
 func (d *Daemon) Serve() error {
 	if err := os.MkdirAll(filepath.Dir(d.socket), 0o700); err != nil {
 		return fmt.Errorf("mkdir socket dir: %w", err)
@@ -94,10 +137,16 @@ func (d *Daemon) Serve() error {
 	d.srv = srv
 	d.mu.Unlock()
 
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
-		return err
+	err = srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		// The process exits when we return, so let Shutdown finish first.
+		<-d.stopped
+		return nil
 	}
-	return nil
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // Shutdown gracefully stops the daemon's HTTP server and removes the
@@ -112,8 +161,16 @@ func (d *Daemon) Shutdown(ctx context.Context) error {
 		return nil
 	}
 	err := srv.Shutdown(ctx)
-	_ = os.Remove(d.socket)
-	d.releaseLock()
+	d.stopOnce.Do(func() {
+		// Every change is on disk already. Writing the tunnels again could undo
+		// a `beamd close` that found the socket gone and edited the file.
+		if d.saved != nil && len(d.client.Tunnels()) == 0 {
+			_ = ForgetSaved(d.socket)
+		}
+		_ = os.Remove(d.socket)
+		d.releaseLock()
+		close(d.stopped)
+	})
 	return err
 }
 
@@ -137,6 +194,16 @@ func acquireLock(path string, wait time.Duration) (*os.File, error) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// WaitStopped waits for an agent that was told to stop. Its socket goes away
+// first. Only when it lets go of the lock is it done with its other files.
+func WaitStopped(socketPath string, wait time.Duration) error {
+	lock, err := acquireLock(socketPath+".lock", wait)
+	if err != nil {
+		return err
+	}
+	return lock.Close()
 }
 
 func (d *Daemon) releaseLock() {
@@ -167,14 +234,15 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 	// The agent's edge session is pinned to one scope from spawn. A caller
 	// that resolved a different scope (other repo's beamd.yaml, --scope, a
 	// re-login) must not be silently served from the wrong org.
-	if req.Scope != "" && req.Scope != d.client.Slug() {
+	if slug := d.slug(); req.Scope != "" && slug != "" && req.Scope != slug {
 		writeError(w, http.StatusConflict, fmt.Sprintf(
-			"agent is connected to scope %q but this open resolved scope %q — run `beamd reload` to restart the agent with the new scope",
-			d.client.Slug(), req.Scope))
+			"the background tunnels on this computer are in scope %q, and this one resolved scope %q. Open it without -d, or run `beamd reload` with the new scope, which closes the others",
+			slug, req.Scope))
 		return
 	}
 
 	url, err := d.client.Register(req.Name, req.Port)
+	d.save()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
@@ -185,10 +253,6 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 		// mirror that derivation locally so our records line up.
 		resolvedName = naming.LabelFromPort(req.Port)
 	}
-
-	d.urlsMu.Lock()
-	d.urls[resolvedName] = url
-	d.urlsMu.Unlock()
 
 	writeJSON(w, http.StatusOK, OpenResponse{
 		URL:        url,
@@ -214,12 +278,10 @@ func (d *Daemon) handleClose(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	d.urlsMu.Lock()
-	_, existed := d.urls[req.Name]
-	delete(d.urls, req.Name)
-	d.urlsMu.Unlock()
-
-	if err := d.client.Unregister(req.Name); err != nil {
+	_, existed := d.client.Intended()[req.Name]
+	err := d.client.Unregister(req.Name)
+	d.save()
+	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -231,24 +293,10 @@ func (d *Daemon) handleList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "GET required")
 		return
 	}
-	healthy := d.client.IsHealthy()
-	intended := d.client.Intended()
-
-	d.urlsMu.Lock()
-	urls := make(map[string]string, len(d.urls))
-	for k, v := range d.urls {
-		urls[k] = v
-	}
-	d.urlsMu.Unlock()
-
-	items := make([]ListItem, 0, len(intended))
-	for name, port := range intended {
-		items = append(items, ListItem{
-			Name:    name,
-			Port:    port,
-			URL:     urls[name],
-			Healthy: healthy,
-		})
+	tunnels := d.client.Tunnels()
+	items := make([]ListItem, 0, len(tunnels))
+	for _, t := range tunnels {
+		items = append(items, ListItem{Name: t.Name, Port: t.Port, URL: t.URL, Healthy: t.Up})
 	}
 	writeJSON(w, http.StatusOK, items)
 }
@@ -273,7 +321,8 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	diagnostics := d.client.Diagnostics()
 	writeJSON(w, http.StatusOK, HealthzResponse{
 		Status:              "ok",
-		Slug:                d.client.Slug(),
+		Version:             d.version,
+		Slug:                d.slug(),
 		Healthy:             d.client.IsHealthy(),
 		Transport:           string(d.client.Transport()),
 		ConfiguredTransport: diagnostics.ConfiguredTransport,

@@ -105,6 +105,7 @@ beamd default           # show the current default
     client-edge.example.com.yaml  # OSS → static token, slug
   agents/
     beamd.ai.sock                 # one detached agent per account
+    beamd.ai.json                 # its tunnels, for the next time it starts
     edge.mycompany.com.sock
     client-edge.example.com.sock
 ```

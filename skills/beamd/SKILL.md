@@ -51,8 +51,12 @@ beamd open 3000 --as web -d --json
 # {"url":"https://...","name":"web","port":3000,"slug":"...","baseDomain":"..."}
 ```
 
-- `-d` hands the tunnel to Beamd's background agent and returns immediately.
-  Without it, `open` holds the terminal until interrupted.
+- Always use `-d` for a link that has to outlive this command. It returns
+  immediately, and the link stays open until `beamd close`, also after your
+  session ends or the computer restarts. Without `-d` the link closes when the
+  command ends, and a command you run in the background ends with your session.
+- Never reopen a link on a timer. If one opened with `-d` is gone, run
+  `beamd status` to find out why.
 - Give the user the `url` field exactly as printed. Never build a Beamd URL
   yourself.
 - `--as` sets the subdomain label (one lowercase DNS label). It defaults to the
@@ -153,8 +157,11 @@ Never print, log or commit an API key.
   of retrying: the agent reconnects by itself once access is back.
 - An error that starts with `over_limit` names the limit. Close tunnels you
   opened and no longer need, or ask the user which to close.
-- After a new `beamd login`, `beamd reload` restarts the background agent with
-  the fresh credentials. It drops detached tunnels, so reopen them afterwards.
+- After a new `beamd login` or an update of Beamd, `beamd reload` restarts the
+  background agent. Its tunnels come back with the same URLs. With `--config`
+  they don't, so reopen those afterwards.
+- In a container the agent isn't a service. If the container restarted,
+  `beamd reload` brings the tunnels back, as long as `~/.beamd` was kept.
 
 ## MCP
 

@@ -11,9 +11,11 @@ socket API the CLI talks to, see [`agent-api.md`](agent-api.md).
 - Your app machine runs the **client**: `beamd open <port> -d` hands a tunnel
   to a background **agent** that holds it and returns immediately. The agent
   survives your spawn exiting; you reconnect to it later by command.
-- **Your app is the source of truth** for what should be exposed. The agent
-  doesn't persist registrations across reboots — on startup, re-open the
-  tunnels you want (it's cheap and idempotent).
+- **Your app is the source of truth** for what should be exposed. An agent
+  started with your own `--config` doesn't persist registrations across reboots
+  and isn't installed as a service. On startup, re-open the tunnels you want
+  (it's cheap and idempotent). Without `--config`, on the user's own account,
+  tunnels opened with `-d` stay until someone closes them.
 
 ## 1. Bundle the binary
 

@@ -7,13 +7,17 @@ package main
 // docs/identity-and-accounts.md).
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/dynamismlabs/beamd/internal/config"
+	"github.com/dynamismlabs/beamd/internal/daemon"
 	"github.com/dynamismlabs/beamd/internal/naming"
+	"github.com/dynamismlabs/beamd/internal/service"
 )
 
 // defaultCmd shows or sets the current account's default scope — a set-once
@@ -185,6 +189,11 @@ func logoutCmd(args []string) {
 		fmt.Fprintf(os.Stderr, "not logged into %q\n", server)
 		os.Exit(2)
 	}
+	closed, err := closeDetached(server)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "close the background tunnels:", err)
+		os.Exit(1)
+	}
 	if err := config.DeleteAccount(server); err != nil {
 		fmt.Fprintln(os.Stderr, "remove account:", err)
 		os.Exit(1)
@@ -200,9 +209,34 @@ func logoutCmd(args []string) {
 		_ = config.SaveGlobal(g)
 	}
 	fmt.Printf("logged out of %s\n", server)
+	if closed != "" {
+		fmt.Printf("closed %s\n", closed)
+	}
 	if g.Current != "" && g.Current != server {
 		fmt.Printf("current account is now %s\n", g.Current)
 	}
+}
+
+// closeDetached ends an account's background agent for good. It returns the names
+// of the tunnels that closed with it.
+func closeDetached(server string) (string, error) {
+	socket, err := config.AgentSocketFor(server)
+	if err != nil {
+		return "", err
+	}
+	tunnels, err := detachedTunnels(socket)
+	if err != nil {
+		return "", err
+	}
+	if err := stopAgent(socket); err != nil {
+		return "", err
+	}
+	if err := daemon.ForgetSaved(socket); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return tunnels.Names(), service.Remove(ctx, agentName(socket))
 }
 
 // accountKind returns the account's kind, defaulting to "token" for accounts

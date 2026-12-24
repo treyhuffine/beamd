@@ -115,7 +115,8 @@ func (h *Held) Release() {
 
 // ListAll returns every tunnel open on this computer for an account: the
 // agent's detached ones first, then those held by other processes. It never
-// starts an agent.
+// starts an agent: if a saved tunnel's agent isn't running, the tunnel is listed
+// as not healthy.
 func ListAll(ctx context.Context, agentSocket string) ([]ListItem, error) {
 	items := []ListItem{}
 	if agentSocket == "" {
@@ -127,6 +128,12 @@ func ListAll(ctx context.Context, agentSocket string) ([]ListItem, error) {
 			return nil, err
 		}
 		items = append(items, detached...)
+	} else if saved, err := LoadSaved(agentSocket); err != nil {
+		return nil, err
+	} else if saved != nil {
+		for _, t := range saved.Tunnels {
+			items = append(items, ListItem{Name: t.Name, Port: t.Port, URL: t.URL})
+		}
 	}
 	for _, held := range listHeld(ctx, agentSocket) {
 		items = append(items, held.item)
@@ -144,7 +151,7 @@ func CloseAny(ctx context.Context, agentSocket, name, scope, defaultScope string
 	}
 	closeDetached := func() (bool, error) {
 		if !IsRunning(agentSocket) {
-			return false, nil
+			return closeSaved(agentSocket, name)
 		}
 		return NewLocalClient(agentSocket).Close(ctx, name)
 	}
