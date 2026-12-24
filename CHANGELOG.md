@@ -5,8 +5,31 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-24
+
+### Fixed
+
+- **A link opened with `beamd open -d` stays open until you close it.** It used
+  to end whenever its background process did, and coding agents that run commands
+  in a systemd scope kill that process at the end of every task. Now the agent is
+  a service of your user, under systemd or launchd. It comes back after a crash
+  and starts with the computer, and its links return with the same URLs. Where
+  there is no service manager they return with the next `beamd open -d` or
+  `beamd reload`. `BEAMD_NO_SERVICE=1` turns the service off. Links opened with
+  an explicit `--config` are still up to the app that opened them.
+- `beamd reload` keeps your background links. It used to drop them.
+- `beamd list` shows a link as unhealthy when the edge didn't give it back after
+  a reconnect. It only looked at the connection before.
+- `beamd logout` closes the account's background links. They used to stay public.
+
 ### Added
 
+- `beamd open` without `-d` tells a script or a coding agent that the link closes
+  with the command, and how to keep it open.
+- `beamd status` shows the background agent's version and whether it starts with
+  the computer. After an update, `beamd status` and `beamd open -d` point out an
+  agent that still runs the old version.
+- The edge logs the version of each client that connects.
 - **The base domain can lead to your site.** Set `home_url` and a visit to the
   bare `base_domain` goes there with its path, so someone who looks up the
   domain behind a link can find who runs it and where to report abuse.

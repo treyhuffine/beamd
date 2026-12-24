@@ -138,39 +138,30 @@ func decodeErr(resp *http.Response) error {
 	return fmt.Errorf("daemon returned %s", resp.Status)
 }
 
-// EnsureRunning probes the agent at socketPath; if it doesn't answer,
-// spawns `executable agent --socket <path>` as a detached background
-// process and waits up to 5 seconds for it to start. The spawned agent
-// loads its server / token settings from the client config the CLI
-// passes through env.
-//
-// `extraEnv` lets the caller pass through `BEAMD_CONFIG` etc. so the
-// agent picks up the same config the CLI saw.
-func EnsureRunning(ctx context.Context, executable, socketPath string, extraEnv []string) error {
-	if ok, _ := probe(socketPath, 200*time.Millisecond); ok {
-		return nil
-	}
-
-	cmd := exec.Command(executable, "agent", "--socket", socketPath)
-	// Inherit the caller's environment (so the agent can resolve $HOME for
-	// its log, etc.) and add the pass-through vars (e.g. BEAMD_CONFIG).
+// Spawn starts an agent as a detached background process of its own. extraEnv is
+// added to the caller's environment.
+func Spawn(executable string, args, extraEnv []string) error {
+	cmd := exec.Command(executable, args...)
 	cmd.Env = append(os.Environ(), extraEnv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("spawn agent: %w", err)
 	}
-	// We deliberately don't Wait — the agent should outlive the CLI.
+	// We deliberately don't Wait: the agent should outlive the CLI.
+	return nil
+}
 
+// WaitRunning waits up to 5 seconds for an agent that was just started.
+func WaitRunning(ctx context.Context, socketPath string) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if ok, _ := probe(socketPath, 200*time.Millisecond); ok {
 			return nil
 		}
-		time.Sleep(50 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		default:
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	return fmt.Errorf("agent did not start within 5s")

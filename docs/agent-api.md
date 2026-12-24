@@ -20,13 +20,19 @@ the CLI and other local programs can drive it. This is the same API the
 | Permissions | `0600`, owned by the user — filesystem permissions are the only access control; there is no in-band auth |
 | Transport | plain HTTP/1.1 over the unix socket (no TLS) |
 
-**Lifecycle.** The agent is spawned on demand the first time you run
-`beamd open <port> -d` (it reads `~/.beamd/config` for the server + token).
-It is *not* auto-started by the read-only commands (`list`, `close`,
-`status`) or by connecting to the socket directly — if no agent is
-running, there are simply no detached tunnels. To guarantee one exists,
-run `beamd open <port> --as <name> -d` once, or run `beamd agent` as a
-service (see `docs/running-the-client.md`).
+**Lifecycle.** The agent is started on demand the first time you run
+`beamd open <port> -d`. It is *not* started by the read-only commands (`list`,
+`close`, `status`) or by connecting to the socket directly.
+
+For an account from `beamd login`, the agent keeps its tunnels in
+`~/.beamd/agents/<account>.json` and runs as a systemd user service
+(`beamd-<account>.service`) or a LaunchAgent (`ai.beamd.agent.<account>`) where
+it can. It comes back after a crash and starts with the computer for as long as
+there are tunnels to keep open. While it isn't running, `beamd list` shows the
+saved tunnels with `"healthy": false`.
+
+With an explicit `--config` it does none of that: your app decides what to
+reopen (see `docs/consuming-beamd.md`).
 
 Foreground tunnels (`beamd open` without `-d`, and `beamd run`) live in their
 own process and are **not** visible through this API. `beamd list --json` shows
@@ -84,8 +90,7 @@ Response `200`:
   { "name": "api", "port": 3000, "url": "https://api.turing.tunnel.dynami.sm", "healthy": true }
 ]
 ```
-`healthy` reflects whether the agent currently has a live session to the
-edge.
+`healthy` is true while the tunnel is registered on a live session to the edge.
 
 ### `GET /healthz`
 Agent + connection status.
@@ -94,6 +99,7 @@ Response `200`:
 ```json
 {
   "status": "ok",
+  "version": "0.0.14",
   "slug": "turing",
   "healthy": true,
   "transport": "quic",
@@ -103,7 +109,9 @@ Response `200`:
 }
 ```
 
-`transport` is omitted while disconnected. `configuredTransport` is always
+`version` is the agent's own, which stays the old one after an update until
+`beamd reload`. Agents before 0.0.14 leave it out. `transport` is omitted while
+disconnected. `configuredTransport` is always
 `auto`, `quic`, or `tcp`. `fallbackCount` and `reconnectCount` are monotonic
 for the current agent process. When present, `lastFallbackReason` is one of
 `network`, `timeout`, or `handshake`; `lastCloseReason` is a fixed diagnostic

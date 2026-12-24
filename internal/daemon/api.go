@@ -51,7 +51,9 @@ type ListItem struct {
 
 // HealthzResponse is what GET /healthz returns.
 type HealthzResponse struct {
-	Status              string `json:"status"`
+	Status string `json:"status"`
+	// Version is the agent's own version. It is empty before 0.0.14.
+	Version             string `json:"version,omitempty"`
 	Slug                string `json:"slug"`
 	Healthy             bool   `json:"healthy"`
 	Transport           string `json:"transport,omitempty"`

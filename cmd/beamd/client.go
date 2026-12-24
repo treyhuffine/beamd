@@ -28,6 +28,7 @@ import (
 	"github.com/dynamismlabs/beamd/internal/daemon"
 	"github.com/dynamismlabs/beamd/internal/devicecode"
 	"github.com/dynamismlabs/beamd/internal/naming"
+	"github.com/dynamismlabs/beamd/internal/service"
 )
 
 func defaultConfigPath() string {
@@ -274,7 +275,7 @@ func openCmd(args []string) {
 	fs := flag.NewFlagSet("open", flag.ExitOnError)
 	asFlag := fs.String("as", "", "literal subdomain label (defaults to the port number)")
 	fromFlag := fs.String("from", "", "derive the label from: port | dir | repo | branch | worktree")
-	detach := fs.Bool("detach", false, "run in the background agent and return immediately (the path automation uses)")
+	detach := fs.Bool("detach", false, "keep the link open in the background until `beamd close`, also after a restart, and return immediately")
 	fs.BoolVar(detach, "d", false, "shorthand for --detach")
 	jsonOut := fs.Bool("json", false, "print exactly one JSON object describing the tunnel, and nothing else")
 	insecure := fs.Bool("insecure", false, "skip edge TLS verification (self-signed dev edges only)")
@@ -337,6 +338,11 @@ func openForeground(tc *tunnelContext, cfg *config.Client, port int, label strin
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
 	} else {
 		fmt.Printf("%s  →  http://127.0.0.1:%d\n\ntunnel live — press Ctrl-C to stop\n", url, port)
+		if out, err := os.Stdout.Stat(); err == nil && out.Mode()&os.ModeCharDevice == 0 {
+			// A script or a coding agent, which often ends the command with its
+			// own task and then finds the link gone.
+			fmt.Fprintln(os.Stderr, "\nbeamd: this link closes when this command ends. To keep it open, run the same command with -d.")
+		}
 	}
 
 	// Block until stopped. The client keeps the tunnel alive across network
@@ -385,10 +391,15 @@ func holdTunnel(agentSocket string, c *client.Client, name, url string, port int
 // openDetached hands the tunnel to the selected profile's background agent
 // and returns immediately. This is the path automation (e.g. Flow) uses.
 func openDetached(tc *tunnelContext, port int, label string, jsonOut, insecure bool) {
-	lc := ensureAgent(tc.ConfigPath, tc.AgentSocket, tc.Scope, insecure)
+	lc := ensureAgent(tc, insecure)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	if tc.keepsTunnels() {
+		if h, err := lc.Ping(ctx); err == nil && h.Version != Version {
+			fmt.Fprintln(os.Stderr, "beamd:", olderAgent(h.Version))
+		}
+	}
 
 	resp, err := lc.Open(ctx, port, label, tc.Scope)
 	if err != nil {
@@ -482,6 +493,7 @@ func dialAndRegister(cfg *config.Client, port int, name, scope string, insecure 
 		YamuxStreamWindowBytes: mustYamuxWindow(),
 		Transport:              mustTransport(cfg),
 		OnAccessChange:         reportAccessChange,
+		Version:                Version,
 	})
 	cancel()
 	if err != nil {
@@ -579,6 +591,7 @@ func runCmd(args []string) {
 		YamuxStreamWindowBytes: mustYamuxWindow(),
 		Transport:              mustTransport(cfg),
 		OnAccessChange:         reportAccessChange,
+		Version:                Version,
 	})
 	cancelDial()
 	if err != nil {
@@ -849,6 +862,14 @@ func statusCmd(args []string) {
 		cancel()
 	}
 
+	waiting := 0
+	if !running {
+		if saved, err := daemon.LoadSaved(rc.AgentSocket); err == nil {
+			waiting = len(saved.List())
+		}
+	}
+	startsWithComputer := rc.keepsTunnels() && (running || waiting > 0) && service.Installed(agentName(rc.AgentSocket))
+
 	var services map[string]int
 	if rc.Project != nil {
 		services = rc.Project.Services
@@ -856,6 +877,8 @@ func statusCmd(args []string) {
 	if *jsonOut {
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
 			AgentRunning        bool           `json:"agentRunning"`
+			AgentVersion        string         `json:"agentVersion,omitempty"`
+			StartsWithComputer  bool           `json:"startsWithComputer"`
 			Server              string         `json:"server"`
 			Slug                string         `json:"slug"`
 			Scope               string         `json:"scope"`
@@ -871,6 +894,8 @@ func statusCmd(args []string) {
 			Services            map[string]int `json:"services,omitempty"`
 		}{
 			AgentRunning:        running,
+			AgentVersion:        healthString(health, func(h *daemon.HealthzResponse) string { return h.Version }),
+			StartsWithComputer:  startsWithComputer,
 			Server:              server,
 			Slug:                slug,
 			Scope:               rc.Scope,
@@ -904,7 +929,13 @@ func statusCmd(args []string) {
 		}
 		fmt.Printf("services: %s\n", strings.Join(parts, ", "))
 	}
-	fmt.Printf("agent:   %s\n", boolWord(running, "running", "not running"))
+	fmt.Printf("agent:   %s%s\n", boolWord(running, "running", "not running"), boolWord(startsWithComputer, ", starts with this computer", ""))
+	if waiting > 0 {
+		fmt.Printf("         %s waiting for it. Run `beamd reload` to start it\n", countTunnels(waiting))
+	}
+	if health != nil && rc.keepsTunnels() && health.Version != Version {
+		fmt.Printf("         %s\n", olderAgent(health.Version))
+	}
 	if slug != "" {
 		fmt.Printf("slug:    %s\n", slug)
 	}
@@ -981,32 +1012,25 @@ func projectStatusLine(rc *tunnelContext) string {
 	return loc + " (" + strings.Join(pins, ", ") + ")"
 }
 
-// ensureAgent makes sure the selected profile's background agent (the
-// long-lived worker that holds the tunnel session) is running, spawning it
-// on demand against its own socket, and returns a client to that socket.
-// configPath is the profile file (or explicit --config) the agent loads its
-// server/token from.
-func ensureAgent(configPath, socket, scope string, insecure bool) *daemon.LocalClient {
-	exe, err := os.Executable()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "locate executable:", err)
-		os.Exit(1)
-	}
-	env := []string{"BEAMD_CONFIG=" + configPath}
-	if scope != "" {
-		// Propagate the resolved scope so the detached agent requests the same
-		// org the foreground command would have (the account file holds a
-		// default, but a one-off --scope / beamd.yaml scope: must reach the agent).
-		env = append(env, "BEAMD_SCOPE="+scope)
-	}
-	if insecure {
-		// Propagate a one-off --insecure to the spawned agent (the config
-		// field would otherwise be the only way to set it for detached use).
-		env = append(env, "BEAMD_INSECURE=1")
+// keepsTunnels reports whether this account's detached tunnels stay open until
+// they're closed. With an explicit --config the calling app decides that: it
+// owns the agent and reopens what it needs (docs/consuming-beamd.md).
+func (ctx *tunnelContext) keepsTunnels() bool { return ctx.Account != nil }
+
+// agentName identifies an account's agent to the service manager.
+func agentName(agentSocket string) string {
+	return strings.TrimSuffix(filepath.Base(agentSocket), ".sock")
+}
+
+// ensureAgent makes sure the account's background agent (the long-lived worker
+// that holds the detached tunnels) is running and returns a client to it.
+func ensureAgent(tc *tunnelContext, insecure bool) *daemon.LocalClient {
+	if daemon.IsRunning(tc.AgentSocket) {
+		return daemon.NewLocalClient(tc.AgentSocket)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if err := daemon.EnsureRunning(ctx, exe, socket, env); err != nil {
+	if err := startAgent(ctx, tc, insecure); err != nil {
 		fmt.Fprintln(os.Stderr, "agent not available:", err)
 		// The spawned agent logs its actual failure (bad token, unreachable
 		// edge, …) to agent.log and exits; without this the user only ever
@@ -1017,7 +1041,76 @@ func ensureAgent(configPath, socket, scope string, insecure bool) *daemon.LocalC
 		}
 		os.Exit(1)
 	}
-	return daemon.NewLocalClient(socket)
+	return daemon.NewLocalClient(tc.AgentSocket)
+}
+
+func startAgent(ctx context.Context, tc *tunnelContext, insecure bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate executable: %w", err)
+	}
+	args := []string{"agent", "--socket", tc.AgentSocket, "--config", tc.ConfigPath}
+	var env []string
+	if insecure {
+		// A one-off --insecure; the config field would otherwise be the only
+		// way to set it for detached use.
+		env = append(env, "BEAMD_INSECURE=1")
+	}
+
+	if tc.keepsTunnels() {
+		// Tunnels saved from before keep the organization they are in. If this
+		// command wants another one, the agent says so.
+		saved, err := daemon.LoadSaved(tc.AgentSocket)
+		if err != nil {
+			return err
+		}
+		if saved == nil || len(saved.Tunnels) == 0 {
+			if err := (&daemon.Saved{Scope: tc.Scope}).Save(tc.AgentSocket); err != nil {
+				return err
+			}
+		}
+		args = append(args, "--keep")
+		if err := service.Start(ctx, service.Agent{
+			Name: agentName(tc.AgentSocket), Exe: exe, Args: args, Env: append(env, agentSettings()...),
+		}); err == nil {
+			return daemon.WaitRunning(ctx, tc.AgentSocket)
+		} else {
+			slog.Debug("the agent won't start with the computer", "err", err.Error())
+		}
+	} else if tc.Scope != "" {
+		env = append(env, "BEAMD_SCOPE="+tc.Scope)
+	}
+
+	if err := daemon.Spawn(exe, args, env); err != nil {
+		return err
+	}
+	return daemon.WaitRunning(ctx, tc.AgentSocket)
+}
+
+// agentSettings are the settings from this command's environment that the agent
+// has to keep. A service doesn't inherit them.
+func agentSettings() []string {
+	var env []string
+	for _, key := range []string{config.TransportEnvVar, config.YamuxWindowEnvVar, "SSL_CERT_FILE", "SSL_CERT_DIR"} {
+		if v, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+v)
+		}
+	}
+	return env
+}
+
+func olderAgent(version string) string {
+	if version == "" {
+		version = "an older version"
+	}
+	return fmt.Sprintf("the background agent still runs %s. `beamd reload` updates it and keeps your tunnels", version)
+}
+
+func countTunnels(n int) string {
+	if n == 1 {
+		return "1 tunnel is"
+	}
+	return fmt.Sprintf("%d tunnels are", n)
 }
 
 // agentLogTail returns the last n lines of the agent log, indented for
@@ -1048,6 +1141,7 @@ func agentCmd(args []string) {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	socket := fs.String("socket", "", "unix socket path")
 	configPath := fs.String("config", os.Getenv("BEAMD_CONFIG"), "client config path")
+	keep := fs.Bool("keep", false, "save the tunnels and bring them back on the next start")
 	_ = fs.Parse(args)
 
 	if *configPath == "" {
@@ -1055,21 +1149,41 @@ func agentCmd(args []string) {
 	}
 
 	logPath, _ := defaultAgentLogPath()
+	if info, err := os.Stat(logPath); err == nil && info.Size() > 10<<20 {
+		_ = os.Rename(logPath, logPath+".old")
+	}
 	logOut := os.Stderr
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		logOut = f
 	}
 	slog.SetDefault(slog.New(slog.NewJSONHandler(logOut, nil)))
 
+	// A service that fails is started again. What fails below fails the same way
+	// every time, so there it ends as if it was done.
+	giveUp := 1
+	var saved *daemon.Saved
+	if *keep {
+		giveUp = 0
+		var err error
+		if saved, err = daemon.LoadSaved(*socket); err != nil {
+			slog.Error("load saved tunnels", "err", err.Error())
+			os.Exit(giveUp)
+		}
+		if saved == nil {
+			slog.Info("agent: no tunnels to keep open")
+			return
+		}
+	}
+
 	cfg, err := config.LoadClient(*configPath)
 	if err != nil {
 		slog.Error("load config", "err", err.Error())
-		os.Exit(1)
+		os.Exit(giveUp)
 	}
 	cfg.Server = normalizeServerAddr(cfg.Server) // tolerate a port-less server:
 	if cfg.Server == "" || cfg.Token == "" {
 		slog.Error("missing server or token; run `beamd login` first")
-		os.Exit(1)
+		os.Exit(giveUp)
 	}
 	if *socket == "" {
 		*socket = cfg.AgentSocket
@@ -1077,40 +1191,63 @@ func agentCmd(args []string) {
 
 	insecure := cfg.InsecureSkipVerify || os.Getenv("BEAMD_INSECURE") == "1"
 	scope := os.Getenv("BEAMD_SCOPE")
+	if saved != nil {
+		scope = saved.Scope
+	}
 
 	// Resolve the yamux stream window once at agent startup and reuse it across
 	// reconnects (§8.1). A present-invalid value is fatal; log the effective one.
 	yamuxWindow, err := config.ResolveYamuxWindow()
 	if err != nil {
 		slog.Error("yamux stream window", "err", err.Error())
-		os.Exit(1)
+		os.Exit(giveUp)
 	}
 	if err := config.ValidateAgentYamuxWindow(yamuxWindow); err != nil {
 		slog.Error("yamux stream window exposure", "err", err.Error())
-		os.Exit(1)
+		os.Exit(giveUp)
 	}
-	transportMode := mustTransport(cfg)
+	transportMode, err := config.ResolveClientTransport(cfg)
+	if err != nil {
+		slog.Error("transport", "err", err.Error())
+		os.Exit(giveUp)
+	}
 	slog.Info("agent starting",
+		"version", Version,
 		"socket", *socket,
 		"transport", transportMode,
 		"yamux_stream_window_bytes", yamuxWindow,
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	c, err := client.Connect(ctx, cfg.Server, cfg.Token, client.Options{
+	opts := client.Options{
 		InsecureSkipVerify:     insecure,
 		Scope:                  scope,
 		YamuxStreamWindowBytes: yamuxWindow,
 		Transport:              transportMode,
-	})
-	cancel()
+		Version:                Version,
+	}
+	var c *client.Client
+	if n := len(saved.List()); n > 0 {
+		slog.Info("agent: bringing tunnels back", "count", n)
+		c, err = client.Resume(cfg.Server, cfg.Token, saved.ClientTunnels(), opts)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		c, err = client.Connect(ctx, cfg.Server, cfg.Token, opts)
+		cancel()
+		if err != nil && saved != nil {
+			_ = daemon.ForgetSaved(*socket) // there's nothing to come back for
+		}
+	}
 	if err != nil {
 		slog.Error("connect to edge failed", "err", err.Error())
-		os.Exit(1)
+		os.Exit(giveUp)
 	}
 	defer c.Close()
 
 	d := daemon.New(c, *socket)
+	d.SetVersion(Version)
+	if saved != nil {
+		d.Keep(*saved)
+	}
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)

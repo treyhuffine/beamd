@@ -195,11 +195,26 @@ beamd open 3001 --as api
 ```
 
 By default `open` runs in the **foreground** and holds the tunnel until you
-press Ctrl-C, close the terminal or stop the command any other way. Add **`-d` /
-`--detach`** to hand it to a background agent and return immediately. `beamd list`
-shows every tunnel your account has open on this computer, and `beamd close
-<name>` closes any of them. For one in a terminal, that stops the command too. Either way the tunnel
-survives network blips: the client reconnects and replays your registrations.
+press Ctrl-C, close the terminal or stop the command any other way.
+
+Add **`-d` / `--detach`** for a link that stays open until you run `beamd close
+<name>`. A background agent holds it, under systemd on Linux and launchd on
+macOS, so it doesn't end with the terminal, the script or the coding agent that
+opened it. After a crash, an update or a restart of the computer the agent brings
+its links back with the same URLs. Your app has to be running for them to work.
+
+- On Linux this turns on lingering for your user (`loginctl enable-linger`), so
+  the agent runs while nobody is logged in.
+- Where there is no systemd or launchd, as in most containers, the agent is an
+  ordinary background process. After a restart, the links return with the next
+  `beamd open -d` or `beamd reload`. `BEAMD_NO_SERVICE=1` gives you that anywhere.
+- `beamd status` says whether the agent starts with the computer, and `beamd
+  logout` closes the links and removes the agent.
+
+`beamd list` shows every tunnel your account has open on this computer, and
+`beamd close` closes any of them. For one in a terminal, that stops the command
+too. Both kinds survive network blips: the client reconnects and replays your
+registrations.
 
 A self-hosted/pasted-token account defaults to `tcp`. A hosted device-login
 account defaults to `auto`, which tries QUIC and falls back to tuned TCP; the

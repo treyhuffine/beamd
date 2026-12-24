@@ -1270,6 +1270,7 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		"transport", transport.Kind(),
 		"slug", slug,
 		"remote_addr", sess.remote,
+		"client_version", clientVersion(hello.ClientVersion),
 		"handshake_ms", sess.handshake.Milliseconds(),
 		"stream_capacity", streamCapacity,
 		"active_streams", sess.activeStreams.Load(),
@@ -1632,6 +1633,15 @@ func (e *Edge) dropSession(sess *Session) {
 		"close_reason", closeReason,
 		"error_category", closeReason,
 	)
+}
+
+// clientVersion is what the client says it is, kept short: the log is ours and
+// the text is theirs.
+func clientVersion(v string) string {
+	if len(v) > 32 {
+		return v[:32]
+	}
+	return v
 }
 
 func (e *Edge) heartbeatWatch(ctx context.Context, sess *Session) {

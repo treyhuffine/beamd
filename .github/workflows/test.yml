@@ -85,6 +85,21 @@ jobs:
       - name: Restart under systemd without failing a visitor
         run: sudo -E env "PATH=$PATH" scripts/restart-test.sh
 
+  stay-open:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: A background link stays open until it's closed
+        run: scripts/stay-open-test.sh
+
   vulnerability:
     runs-on: ubuntu-latest
     steps:
