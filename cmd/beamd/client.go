@@ -275,7 +275,7 @@ func openCmd(args []string) {
 	fs := flag.NewFlagSet("open", flag.ExitOnError)
 	asFlag := fs.String("as", "", "literal subdomain label (defaults to the port number)")
 	fromFlag := fs.String("from", "", "derive the label from: port | dir | repo | branch | worktree")
-	detach := fs.Bool("detach", false, "keep the link open in the background until `beamd close`, also after a restart, and return immediately")
+	detach := fs.Bool("detach", false, "keep the link open in the background until you close it, also after a restart, and return immediately")
 	fs.BoolVar(detach, "d", false, "shorthand for --detach")
 	jsonOut := fs.Bool("json", false, "print exactly one JSON object describing the tunnel, and nothing else")
 	insecure := fs.Bool("insecure", false, "skip edge TLS verification (self-signed dev edges only)")
