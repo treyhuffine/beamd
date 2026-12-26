@@ -850,7 +850,8 @@ func TestMCP_InitializeListAndToolLifecycle(t *testing.T) {
 		"arguments": map[string]any{},
 	})
 
-	srv := mcp.New(lc, in, out, "beamd", "test")
+	srv := mcp.New(in, out, "beamd", "test")
+	srv.Connect = func() (*mcp.Session, error) { return &mcp.Session{LC: lc}, nil }
 	if err := srv.Run(context.Background()); err != nil {
 		t.Fatalf("mcp run: %v", err)
 	}

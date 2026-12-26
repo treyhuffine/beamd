@@ -6,15 +6,12 @@ package main
 // main.go; both roles ship in one binary.
 
 import (
-	"bufio"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,7 +23,6 @@ import (
 	"github.com/dynamismlabs/beamd/internal/client"
 	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/daemon"
-	"github.com/dynamismlabs/beamd/internal/devicecode"
 	"github.com/dynamismlabs/beamd/internal/naming"
 	"github.com/dynamismlabs/beamd/internal/service"
 )
@@ -53,190 +49,6 @@ func normalizeServerAddr(addr string) string {
 		addr = net.JoinHostPort(addr, "443") // no port → default to 443
 	}
 	return addr
-}
-
-// isInteractive reports whether stdin is a terminal, so we can prompt the
-// user — vs a pipe/redirect/CI, where we must not block on a prompt.
-func isInteractive() bool {
-	fi, err := os.Stdin.Stat()
-	if err != nil {
-		return false
-	}
-	return fi.Mode()&os.ModeCharDevice != 0
-}
-
-// DefaultHost is the hosted control plane the CLI logs in against — the *control
-// plane* (the web app), NOT an edge (see docs/identity-and-accounts.md). A bare
-// `beamd login` device-code logs in here; the login then assigns the actual edge
-// (paid vs free live on different domains).
-//
-// It defaults to production in code so the published CLI Just Works with no build
-// flag. Point it at a staging / self-hosted control plane at runtime with the
-// BEAMD_DEFAULT_HOST env var (like `GH_HOST` for the gh CLI) — same published
-// binary, different environment. A `-X main.DefaultHost=…` build override still
-// works for special builds. (Self-hosters can also ignore all this and use
-// `--server <edge> --token`.)
-var DefaultHost = "beamd.ai"
-
-// controlPlaneHost is the effective hosted control plane: the BEAMD_DEFAULT_HOST
-// env override if set, else the baked-in default. Lets the same published binary
-// target staging/dev without a special build.
-func controlPlaneHost() string {
-	if h := os.Getenv("BEAMD_DEFAULT_HOST"); h != "" {
-		return h
-	}
-	return DefaultHost
-}
-
-func loginCmd(args []string) {
-	fs := flag.NewFlagSet("login", flag.ExitOnError)
-	server := fs.String("server", "", "beamd edge address (default: the hosted service; required for self-host)")
-	token := fs.String("token", "", "bearer token / API key (copy-paste); omit for device-code login")
-	scope := fs.String("scope", "", "default scope for this account (hosted; default: personal)")
-	insecure := fs.Bool("insecure", false, "skip TLS verification for the discovery + device-code calls (dev/self-signed setups)")
-	configPath := fs.String("config", "", "write to an explicit config path instead of an account (automation)")
-	_ = fs.Parse(hoistFlags(args, map[string]bool{"server": true, "token": true, "scope": true, "config": true}))
-
-	// Hosted default: a bare `beamd login` (no server, no token) targets the
-	// control plane (production by default, or BEAMD_DEFAULT_HOST) and does
-	// browser/device-code login. (A pasted --token comes with its own edge, so it
-	// always needs --server.)
-	if *server == "" && *token == "" {
-		*server = controlPlaneHost()
-	}
-	if *server == "" && isInteractive() {
-		r := bufio.NewReader(os.Stdin)
-		fmt.Println("Connect this machine to a beamd edge.")
-		*server = prompt(r, "edge address (e.g. tunnel.example.com)", "")
-	}
-	*server = normalizeServerAddr(*server)
-	if *server == "" {
-		fmt.Fprintln(os.Stderr, "login: --server is required for a self-hosted edge")
-		os.Exit(2)
-	}
-
-	// The account is keyed by the edge tunnels flow through. For self-host/OSS
-	// (or a pasted token) that's --server; for hosted device-code login the
-	// edge is whatever the login assigns (paid vs free live on different
-	// domains), so acctServer may switch to it below.
-	acctServer := *server
-	kind := "token"
-	var scopes []config.ScopeRef
-
-	if *token == "" {
-		res, err := deviceCodeLogin(*server, *insecure)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "login:", err)
-			os.Exit(1)
-		}
-		*token = res.Token
-		kind = "session"
-		if res.Edge != "" {
-			acctServer = normalizeServerAddr(res.Edge)
-		}
-		for _, s := range res.Scopes {
-			scopes = append(scopes, config.ScopeRef{Slug: s.Slug, Role: s.Role})
-		}
-	}
-
-	// Explicit --config writes a standalone {server, token} config (the
-	// automation path), bypassing the account store entirely.
-	if *configPath != "" {
-		cfg := &config.Client{Server: acctServer, Token: *token, InsecureSkipVerify: *insecure}
-		if err := config.SaveClient(cfg, *configPath); err != nil {
-			fmt.Fprintln(os.Stderr, "save config:", err)
-			os.Exit(1)
-		}
-		fmt.Println("logged in")
-		return
-	}
-
-	// Account path: keyed by the (possibly login-assigned) edge. The first
-	// account created becomes current.
-	defaultScope := *scope
-	if defaultScope == "" && len(scopes) > 0 {
-		defaultScope = scopes[0].Slug // personal/first as the standing default
-	}
-	transport, err := transportForAccountRefresh(acctServer)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "load existing account:", err)
-		os.Exit(1)
-	}
-	acct := &config.Account{
-		Server:             acctServer,
-		Token:              *token,
-		Transport:          transport,
-		Kind:               kind,
-		InsecureSkipVerify: *insecure,
-		Scopes:             scopes,
-		DefaultScope:       defaultScope,
-	}
-	if err := config.SaveAccount(acct); err != nil {
-		fmt.Fprintln(os.Stderr, "save account:", err)
-		os.Exit(1)
-	}
-	g, err := config.LoadGlobal()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "load global config:", err)
-		os.Exit(1)
-	}
-	// Adopt this account as the current default when there isn't a usable one
-	// already — none set, or one left dangling (names an account that no longer
-	// exists). A valid current for a *different* account is preserved, so a
-	// multi-account user's choice isn't hijacked by a fresh login.
-	if g.Current == "" || !config.AccountExists(normalizeServerAddr(g.Current)) {
-		g.Current = acctServer
-		if err := config.SaveGlobal(g); err != nil {
-			fmt.Fprintln(os.Stderr, "save global config:", err)
-			os.Exit(1)
-		}
-	}
-	fmt.Printf("logged in (%s)\n", acctServer)
-	if g.Current != acctServer {
-		fmt.Printf("current account is still %s — pass `--server %s` to target this one\n", g.Current, acctServer)
-	}
-}
-
-// transportForAccountRefresh keeps an operator/user's explicit transport pin
-// when login refreshes the credential for the same edge. An omitted transport
-// remains omitted so the account kind continues to select the product default.
-func transportForAccountRefresh(server string) (string, error) {
-	if !config.AccountExists(server) {
-		return "", nil
-	}
-	existing, err := config.LoadAccount(server)
-	if err != nil {
-		return "", err
-	}
-	return existing.Transport, nil
-}
-
-// deviceCodeLogin runs the no-token login flow: ask the control plane for its
-// discovery payload, then do the device-code dance against whatever web app it
-// points at. Returns the issued session + the assigned edge + scope set.
-func deviceCodeLogin(server string, insecure bool) (*devicecode.Result, error) {
-	hc := &http.Client{
-		Timeout: 30 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: insecure},
-		},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-
-	disc, err := devicecode.Discover(ctx, hc, server)
-	if err != nil {
-		return nil, fmt.Errorf(
-			"discovery failed: %w\n  → pass --token <T> instead, or --insecure if the server's apex cert is self-signed",
-			err,
-		)
-	}
-	if disc == nil {
-		return nil, fmt.Errorf(
-			"this server does not advertise device-code login.\n  → pass --token <T> instead (your operator can issue one with `beamd add-developer`)",
-		)
-	}
-	return devicecode.Login(ctx, hc, disc, os.Stderr)
 }
 
 // hoistFlags reorders args so flag tokens come before positional args.
@@ -298,7 +110,7 @@ func openCmd(args []string) {
 		os.Exit(2)
 	}
 
-	cfg := ctx.mustAuth()
+	cfg := ctx.mustLogin("open your link", *insecure)
 	ins := *insecure || cfg.InsecureSkipVerify
 
 	// A named service contributes its own name as the label unless --as/--from
@@ -337,13 +149,15 @@ func openForeground(tc *tunnelContext, cfg *config.Client, port int, label strin
 	if jsonOut {
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
 	} else {
-		fmt.Printf("%s  →  http://127.0.0.1:%d\n\ntunnel live — press Ctrl-C to stop\n", url, port)
+		fmt.Printf("%s  →  http://localhost:%d\n\ntunnel live, press Ctrl-C to stop\n", url, port)
 		if out, err := os.Stdout.Stat(); err == nil && out.Mode()&os.ModeCharDevice == 0 {
 			// A script or a coding agent, which often ends the command with its
 			// own task and then finds the link gone.
 			fmt.Fprintln(os.Stderr, "\nbeamd: this link closes when this command ends. To keep it open, run the same command with -d.")
 		}
 	}
+
+	go func() { reportApp(checkApp(port, hostOf(url))) }()
 
 	// Block until stopped. The client keeps the tunnel alive across network
 	// blips on its own (reconnect + replay); we only exit on a signal or on
@@ -411,6 +225,7 @@ func openDetached(tc *tunnelContext, port int, label string, jsonOut, insecure b
 	} else {
 		fmt.Println(resp.URL)
 	}
+	reportApp(checkApp(port, hostOf(resp.URL)))
 }
 
 // printOpenResult writes exactly one JSON object (one line, trailing
@@ -553,7 +368,7 @@ func runCmd(args []string) {
 	}
 
 	ctx := resolveContext(cf)
-	cfg := ctx.mustAuth() // fail fast on a bad/absent profile
+	cfg := ctx.mustLogin("open your link", *insecure)
 
 	port := *portFlag
 	if port == 0 {
@@ -685,7 +500,7 @@ func runCmd(args []string) {
 	if *jsonOut {
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
 	} else {
-		fmt.Printf("%s  →  http://127.0.0.1:%d  (running: %s)\n\ntunnel live — Ctrl-C to stop\n", url, port, strings.Join(cmdArgs, " "))
+		fmt.Printf("%s  →  http://localhost:%d  (running: %s)\n\ntunnel live, press Ctrl-C to stop\n", url, port, strings.Join(cmdArgs, " "))
 	}
 
 	// Block until the command exits on its own or someone runs `beamd close`
@@ -725,7 +540,6 @@ func freePort() int {
 // waitListening polls until something accepts TCP on port, returning true
 // once it does, or false on timeout or the child exiting first.
 func waitListening(port int, timeout time.Duration, childExited <-chan struct{}) bool {
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		select {
@@ -733,7 +547,7 @@ func waitListening(port int, timeout time.Duration, childExited <-chan struct{})
 			return false
 		default:
 		}
-		conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		conn, err := client.DialApp(200*time.Millisecond, port)
 		if err == nil {
 			_ = conn.Close()
 			return true

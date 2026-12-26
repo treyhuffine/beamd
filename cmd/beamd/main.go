@@ -103,36 +103,48 @@ func main() {
 	}
 }
 
-func usage() {
-	fmt.Fprintln(os.Stderr, "usage: beamd <command> [flags]")
-	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "edge (server):")
-	fmt.Fprintln(os.Stderr, "  serve           run the edge server")
-	fmt.Fprintln(os.Stderr, "  init            interactively write beamd.yaml + an empty tokens.json")
-	fmt.Fprintln(os.Stderr, "  add-developer   issue a token for a slug, provision DNS + cert, print the token")
-	fmt.Fprintln(os.Stderr, "  provision-dev   write DNS + pre-warm cert for a slug (low-level — add-developer wraps this)")
-	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "client:")
-	fmt.Fprintln(os.Stderr, "  login           authenticate against a beamd edge (login --server <edge> [--token <t>])")
-	fmt.Fprintln(os.Stderr, "  logout          remove an account (logout [--server <edge>])")
-	fmt.Fprintln(os.Stderr, "  accounts        list the edges you're logged into, marking the current one")
-	fmt.Fprintln(os.Stderr, "  orgs            list the orgs/scopes your current account can act in")
-	fmt.Fprintln(os.Stderr, "  default         show or set your account's default scope (default [<scope>])")
-	fmt.Fprintln(os.Stderr, "  link            pin this repo to an org/edge — writes beamd.yaml (link [--scope <org>])")
-	fmt.Fprintln(os.Stderr, "  whoami          show the resolved account + scope")
-	fmt.Fprintln(os.Stderr, "  check           verify credentials against the edge (no tunnel, no agent)")
-	fmt.Fprintln(os.Stderr, "  open            expose a local port as a public URL until the command ends (-d: until you close it)")
-	fmt.Fprintln(os.Stderr, "  close           close a tunnel by name")
-	fmt.Fprintln(os.Stderr, "  run             run a command and expose its port: run [name] -- <cmd...>")
-	fmt.Fprintln(os.Stderr, "  list            list the tunnels open on this computer")
-	fmt.Fprintln(os.Stderr, "  status          show account + scope + agent + connection status")
-	fmt.Fprintln(os.Stderr, "  reload          restart the background agent after a login or an update; its tunnels come back")
-	fmt.Fprintln(os.Stderr, "  mcp             run the MCP stdio server")
-	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "  most client commands accept --server <edge> and --scope <org> to pick where a tunnel lands")
-	fmt.Fprintln(os.Stderr, "")
-	fmt.Fprintln(os.Stderr, "  version         print version and exit")
-}
+func usage() { fmt.Fprint(os.Stderr, usageText) }
+
+const usageText = `Give an app that runs on this computer a public HTTPS link.
+
+  beamd open 3000              a link to the app on port 3000
+  beamd open 3000 --as web     with a name you choose
+  beamd run -- npx vite        start a dev server and give it a link
+
+The first time, beamd asks you to approve this computer in a browser.
+
+links:
+  open            give a local port a link until the command ends (-d: until you close it)
+  run             run a command and give its port a link: run [name] -- <cmd...>
+  list            list the links open on this computer
+  close           close a link by name
+  status          show the account, the background agent and the connection
+
+accounts:
+  login           log in (self-hosted: login --server <edge> [--token <t>])
+  logout          remove an account (logout [--server <edge>])
+  whoami          show the account and organization in use here
+  check           test the login against the edge, without opening a link
+  accounts        list the edges you're logged into, marking the current one
+  orgs            list the organizations your account can act in
+  default         show or set the organization new links go to (default [<org>])
+  link            pin this repo to an organization or edge in beamd.yaml
+
+background and coding agents:
+  reload          restart the background agent after a login or an update; its links come back
+  mcp             run the MCP server on stdin and stdout
+
+running your own edge:
+  serve           run the edge server
+  init            write beamd.yaml and an empty tokens.json
+  add-developer   issue a token for a slug, set up its DNS and certificate
+  provision-dev   the DNS and certificate part of add-developer alone
+
+  version         print the version
+
+Commands that open or manage links accept --server <edge> and --scope <org>.
+Docs: https://www.beamd.ai/docs
+`
 
 func notImpl(name, milestone string) {
 	fmt.Fprintf(os.Stderr, "%s: not implemented (%s)\n", name, milestone)

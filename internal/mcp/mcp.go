@@ -39,17 +39,26 @@ type jsonRPCError struct {
 }
 
 type Server struct {
-	LC         *daemon.LocalClient
 	In         io.Reader
 	Out        io.Writer
 	ServerName string
 	ServerVer  string
-	Account    string // resolved account (edge server) — reported by whoami
-	Scope      string // resolved scope (org) — reported by whoami
+	// Connect readies what the tools need, on the first tool call. Its error
+	// goes to the agent, which is how it learns that a person has to approve
+	// this computer, and the next call tries again.
+	Connect func() (*Session, error)
+	session *Session
 }
 
-func New(lc *daemon.LocalClient, in io.Reader, out io.Writer, serverName, serverVer string) *Server {
-	return &Server{LC: lc, In: in, Out: out, ServerName: serverName, ServerVer: serverVer}
+// Session is the background agent the tools work through, and who it acts as.
+type Session struct {
+	LC      *daemon.LocalClient
+	Account string // resolved account (edge server) — reported by whoami
+	Scope   string // resolved scope (org) — reported by whoami
+}
+
+func New(in io.Reader, out io.Writer, serverName, serverVer string) *Server {
+	return &Server{In: in, Out: out, ServerName: serverName, ServerVer: serverVer}
 }
 
 // Run reads JSON-RPC requests until EOF or error and writes responses
@@ -173,6 +182,14 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, &jsonRPCError{Code: -32602, Message: "invalid params: " + err.Error()}
 	}
+	if s.session == nil {
+		session, err := s.Connect()
+		if err != nil {
+			return toolError(err.Error()), nil
+		}
+		s.session = session
+	}
+	lc, scope := s.session.LC, s.session.Scope
 	switch p.Name {
 	case "expose_port":
 		var a struct {
@@ -185,7 +202,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Port < 1 || a.Port > 65535 {
 			return toolError("port must be 1..65535"), nil
 		}
-		resp, err := s.LC.Open(ctx, a.Port, a.Name, s.Scope)
+		resp, err := lc.Open(ctx, a.Port, a.Name, scope)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
@@ -201,13 +218,13 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Name == "" {
 			return toolError("name is required"), nil
 		}
-		if _, err := daemon.CloseAny(ctx, s.LC.Socket(), a.Name, "", s.Scope); err != nil {
+		if _, err := daemon.CloseAny(ctx, lc.Socket(), a.Name, "", scope); err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolText("ok"), nil
 
 	case "list_tunnels":
-		items, err := daemon.ListAll(ctx, s.LC.Socket())
+		items, err := daemon.ListAll(ctx, lc.Socket())
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
@@ -216,12 +233,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 
 	case "whoami":
 		slug, healthy := "", false
-		if h, err := s.LC.Ping(ctx); err == nil { // best-effort: agent may be down
+		if h, err := lc.Ping(ctx); err == nil { // best-effort: agent may be down
 			slug, healthy = h.Slug, h.Healthy
 		}
 		body, _ := json.Marshal(map[string]any{
-			"server":  s.Account,
-			"scope":   s.Scope,
+			"server":  s.session.Account,
+			"scope":   scope,
 			"slug":    slug,
 			"healthy": healthy,
 		})

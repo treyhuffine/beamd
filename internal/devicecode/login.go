@@ -1,7 +1,7 @@
 // Package devicecode implements the beam client's device-code login
 // dance against a hosted web app. RFC 8628-shaped: the CLI requests a
-// device + user code, prints instructions, polls until the user
-// approves it via the browser, then returns the issued bearer token.
+// device + user code, shows a link, polls until someone approves it in a
+// browser, then returns the issued bearer token.
 //
 // The web app is the canonical source of truth for device-code state;
 // beam's role here is purely client-side. Server-side endpoints live
@@ -12,8 +12,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -33,8 +33,10 @@ type DeviceCodeResponse struct {
 	DeviceCode      string `json:"device_code"`
 	UserCode        string `json:"user_code"`
 	VerificationURI string `json:"verification_uri,omitempty"`
-	ExpiresIn       int    `json:"expires_in"`
-	Interval        int    `json:"interval,omitempty"`
+	// VerificationURIComplete is VerificationURI with the user code filled in.
+	VerificationURIComplete string `json:"verification_uri_complete,omitempty"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval,omitempty"`
 }
 
 // Scope is one org the issued session may act in (slug + role).
@@ -58,7 +60,7 @@ type TokenResponse struct {
 	Error       string  `json:"error,omitempty"`
 }
 
-// Result is the outcome of a successful Login: the bearer session plus the
+// Result is the outcome of an approved login: the bearer session plus the
 // assigned edge + scope set (both may be empty).
 type Result struct {
 	Token  string
@@ -93,77 +95,104 @@ func Discover(ctx context.Context, hc *http.Client, serverAddr string) (*Discove
 	return &d, nil
 }
 
-// Login executes the device-code dance and returns the issued token.
-// Prints user-facing instructions on `out`. Honors ctx cancellation.
-func Login(ctx context.Context, hc *http.Client, disc *Discovery, out io.Writer) (*Result, error) {
+// ErrPending means nobody has approved the login yet.
+var ErrPending = errors.New("waiting for approval")
+
+// Pending is a login that waits for someone to approve it in a browser. The CLI
+// keeps it on disk, so a later command can finish what this one started: a
+// coding agent's command ends long before a person gets to the link.
+type Pending struct {
+	Server     string    `json:"server"` // where the login was started
+	Insecure   bool      `json:"insecure,omitempty"`
+	TokenURL   string    `json:"token_url"`
+	DeviceCode string    `json:"device_code"`
+	UserCode   string    `json:"user_code"`
+	URL        string    `json:"url"`                    // the page to approve it on
+	URLHasCode bool      `json:"url_has_code,omitempty"` // whether URL fills in the code
+	Interval   int       `json:"interval"`               // seconds between polls
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// Expired reports whether the link stopped working.
+func (p *Pending) Expired() bool { return !time.Now().Before(p.ExpiresAt) }
+
+// Start asks the web app for a new login.
+func Start(ctx context.Context, hc *http.Client, disc *Discovery) (*Pending, error) {
 	dc, err := requestDeviceCode(ctx, hc, disc.DeviceCodeURL)
 	if err != nil {
 		return nil, err
 	}
-
-	verifyURI := disc.VerificationURI
+	p := &Pending{
+		TokenURL:   disc.TokenURL,
+		DeviceCode: dc.DeviceCode,
+		UserCode:   dc.UserCode,
+		URL:        disc.VerificationURI,
+		Interval:   dc.Interval,
+		ExpiresAt:  time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second),
+	}
 	if dc.VerificationURI != "" {
-		verifyURI = dc.VerificationURI
+		p.URL = dc.VerificationURI
 	}
-	if verifyURI == "" {
-		return nil, fmt.Errorf("server did not return a verification URI")
+	if dc.VerificationURIComplete != "" {
+		p.URL, p.URLHasCode = dc.VerificationURIComplete, true
 	}
-
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Open this URL in your browser:")
-	fmt.Fprintf(out, "  %s\n", verifyURI)
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "And enter this code:")
-	fmt.Fprintf(out, "  %s\n", dc.UserCode)
-	fmt.Fprintln(out)
-	fmt.Fprintln(out, "Waiting for confirmation...")
-
-	interval := time.Duration(dc.Interval) * time.Second
-	if interval <= 0 {
-		interval = 5 * time.Second
+	if p.URL == "" {
+		return nil, errors.New("server did not return a verification URI")
 	}
-	expires := time.Now().Add(time.Duration(dc.ExpiresIn) * time.Second)
+	if p.Interval <= 0 {
+		p.Interval = 5
+	}
 	if dc.ExpiresIn <= 0 {
-		expires = time.Now().Add(10 * time.Minute)
+		p.ExpiresAt = time.Now().Add(10 * time.Minute)
 	}
+	return p, nil
+}
 
-	for time.Now().Before(expires) {
+// Poll asks once whether the login was approved. It returns ErrPending while
+// nobody has answered, and any other error only when this login can't succeed
+// anymore, or when ctx ended.
+func (p *Pending) Poll(ctx context.Context, hc *http.Client) (*Result, error) {
+	tok, err := pollToken(ctx, hc, p.TokenURL, p.DeviceCode)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("%w (%w)", ErrPending, err) // a network blip, ask again later
+	}
+	if tok.AccessToken != "" {
+		return &Result{Token: tok.AccessToken, Edge: tok.Edge, Scopes: tok.Scopes}, nil
+	}
+	switch tok.Error {
+	case "slow_down":
+		p.Interval += 5
+		return nil, ErrPending
+	case "access_denied":
+		return nil, errors.New("the login was denied")
+	case "expired_token":
+		return nil, errors.New("the link expired before anyone approved it")
+	case "invalid_grant", "invalid_request", "invalid_client", "unsupported_grant_type":
+		// Hard OAuth errors: the code is unusable (already redeemed, malformed),
+		// so asking again can never succeed.
+		return nil, fmt.Errorf("server returned %s", tok.Error)
+	default: // "authorization_pending", and anything newer than this CLI
+		return nil, ErrPending
+	}
+}
+
+// Wait polls until the login is approved, fails or expires, or ctx ends.
+func (p *Pending) Wait(ctx context.Context, hc *http.Client) (*Result, error) {
+	for !p.Expired() {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(interval):
+		case <-time.After(time.Duration(p.Interval) * time.Second):
 		}
-
-		tok, err := pollToken(ctx, hc, disc.TokenURL, dc.DeviceCode)
-		if err != nil {
-			// Network-level error — keep polling but log to out.
-			fmt.Fprintf(out, "  (poll error: %v — retrying)\n", err)
-			continue
-		}
-		if tok.AccessToken != "" {
-			fmt.Fprintln(out, "✓ logged in")
-			return &Result{Token: tok.AccessToken, Edge: tok.Edge, Scopes: tok.Scopes}, nil
-		}
-		switch tok.Error {
-		case "", "authorization_pending":
-			// keep polling
-		case "slow_down":
-			interval += 5 * time.Second
-		case "access_denied":
-			return nil, fmt.Errorf("login denied")
-		case "expired_token":
-			return nil, fmt.Errorf("device code expired before approval; rerun login")
-		case "invalid_grant", "invalid_request", "invalid_client", "unsupported_grant_type":
-			// Hard OAuth errors — the device code is unusable (already redeemed,
-			// malformed, …). Polling can never succeed; fail now instead of
-			// hanging until the code expires.
-			return nil, fmt.Errorf("login failed: server returned %s", tok.Error)
-		default:
-			// Unknown — keep polling but surface it.
-			fmt.Fprintf(out, "  (server: %s — continuing)\n", tok.Error)
+		res, err := p.Poll(ctx, hc)
+		if !errors.Is(err, ErrPending) {
+			return res, err
 		}
 	}
-	return nil, fmt.Errorf("device code expired before approval")
+	return nil, errors.New("the link expired before anyone approved it")
 }
 
 func requestDeviceCode(ctx context.Context, hc *http.Client, url string) (*DeviceCodeResponse, error) {

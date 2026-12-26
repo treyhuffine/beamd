@@ -153,6 +153,9 @@ type DeviceCodeResponse struct {
 	Interval        *int    `json:"interval,omitempty"`
 	UserCode        string  `json:"user_code"`
 	VerificationUri *string `json:"verification_uri,omitempty"`
+
+	// VerificationUriComplete `verification_uri` with the code filled in.
+	VerificationUriComplete *string `json:"verification_uri_complete,omitempty"`
 }
 
 // DeviceTokenRequest defines model for DeviceTokenRequest.
@@ -256,6 +259,13 @@ type TokenList struct {
 	Tokens []Token `json:"tokens"`
 }
 
+// TunnelOpened defines model for TunnelOpened.
+type TunnelOpened struct {
+	Host string `json:"host"`
+	Name string `json:"name"`
+	Slug string `json:"slug"`
+}
+
 // UsageDay defines model for UsageDay.
 type UsageDay struct {
 	BytesIn    float32 `json:"bytesIn"`
@@ -329,6 +339,9 @@ type PollDeviceTokenJSONRequestBody = DeviceTokenRequest
 
 // IngestRequestsJSONRequestBody defines body for IngestRequests for application/json ContentType.
 type IngestRequestsJSONRequestBody = RequestBatch
+
+// TunnelOpenedJSONRequestBody defines body for TunnelOpened for application/json ContentType.
+type TunnelOpenedJSONRequestBody = TunnelOpened
 
 // VerifyTokenJSONRequestBody defines body for VerifyToken for application/json ContentType.
 type VerifyTokenJSONRequestBody = VerifyTokenRequest
