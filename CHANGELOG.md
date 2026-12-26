@@ -5,6 +5,12 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- The edge's request log leaves the query string out of the referring page, as it
+  always has for the request's own path. A page that loads its own images and
+  scripts sends its full URL with each one, and that ended up in the log.
+
 ## [0.0.14] - 2026-12-24
 
 ### Fixed

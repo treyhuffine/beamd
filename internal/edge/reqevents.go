@@ -44,7 +44,7 @@ func (e *Edge) metaFor(host, slug, transport, method, path, remoteAddr, ua, ref 
 		m.userAgent = ua
 	}
 	if e.capReferer {
-		m.referer = ref
+		m.referer = reqlog.RefererPage(ref)
 	}
 	return m
 }

@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net"
+	"strings"
 	"time"
 )
 
@@ -96,6 +97,17 @@ func TruncateIP(ip string) string {
 		v6[i] = 0 // keep the /48 prefix
 	}
 	return v6.String()
+}
+
+// RefererPage cuts a Referer down to the page it names. A browser sends the whole
+// URL of the page it's on with every image and script that page loads, so the
+// query string can hold sign-in tokens and search terms. We never log those for a
+// request's own path, and this keeps them out here too.
+func RefererPage(ref string) string {
+	if i := strings.IndexAny(ref, "?#"); i >= 0 {
+		return ref[:i]
+	}
+	return ref
 }
 
 // NowRFC3339 is the edge's event timestamp format.

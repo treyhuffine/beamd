@@ -98,7 +98,7 @@ type (`internal/beamdapi`), and the hand-written sink struct (`internal/reqlog`)
 | `is_websocket` | bool    | yes | Upgraded/hijacked connection — exclude from latency percentiles. |
 | `client_ip`    | string  | no  | Visitor IP from the **TCP peer** (`r.RemoteAddr` host — edge terminates TLS, so un-spoofable; never trust `X-Forwarded-For`). **Truncated/hashed at the edge** (/24, /48) before ship — raw IP never leaves the edge; country resolved web-side. Analytics tier (`capture.client_ip`). |
 | `user_agent`   | string  | no  | `r.UserAgent()`. Bot/device classification done web-side. |
-| `referer`      | string  | no  | `r.Referer()`. |
+| `referer`      | string  | no  | `r.Referer()` without its query string. |
 | `started_at`   | string  | yes | RFC 3339 (matches existing `period_*` convention). |
 | `ended_at`     | string  | yes | RFC 3339. For WS, the end of the upgraded session. |
 
