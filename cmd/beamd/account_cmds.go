@@ -30,7 +30,7 @@ func defaultCmd(args []string) {
 
 	rc := resolveContext(cf)
 	if rc.Account == nil {
-		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "no account — run `beamd login`"))
+		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "not logged in. Run `"+self()+" login`"))
 		os.Exit(2)
 	}
 
@@ -80,7 +80,7 @@ func accountsCmd(args []string) {
 		return
 	}
 	if len(rows) == 0 {
-		fmt.Println("(no accounts — run `beamd login`)")
+		fmt.Println("(no accounts yet. Run `" + self() + " login`)")
 		return
 	}
 	for _, r := range rows {
@@ -102,7 +102,7 @@ func orgsCmd(args []string) {
 
 	rc := resolveContext(cf)
 	if rc.Account == nil {
-		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "no account — run `beamd login`"))
+		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "not logged in. Run `"+self()+" login`"))
 		os.Exit(2)
 	}
 
@@ -143,7 +143,7 @@ func whoamiCmd(args []string) {
 			}{false})
 			return
 		}
-		fmt.Println("not logged in — run `beamd login`")
+		fmt.Println("not logged in. Run `" + self() + " login`")
 		return
 	}
 	if *jsonOut {

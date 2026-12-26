@@ -682,7 +682,9 @@ func (c *Client) connectOnce(ctx context.Context, first bool) error {
 			c.mu.Lock()
 			c.tcpFallbackAt = time.Now()
 			c.mu.Unlock()
-			slog.Warn("transport fallback",
+			// Info, not a warning: the tunnel works fine over TCP, and on a network
+			// that blocks UDP this would be the first thing a new user reads.
+			slog.Info("transport fallback",
 				"event", "transport_fallback",
 				"from", tunnel.KindQUIC,
 				"to", tunnel.KindYamux,
@@ -1451,8 +1453,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 		return
 	}
 
-	var dialer net.Dialer
-	backend, err := dialLocalBackend(backendDialTimeout, port, dialer.DialContext)
+	backend, err := DialApp(backendDialTimeout, port)
 	if err != nil {
 		slog.Warn("stream: dial backend", "name", name, "err", err.Error())
 		stream.Abort(tunnel.StreamCanceled)
@@ -1538,6 +1539,9 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 	}
 }
 
+// dialLocalBackend connects to the app. Many dev servers listen on "localhost",
+// which Node resolves to ::1 alone on macOS, so a refused 127.0.0.1 isn't the
+// last word.
 func dialLocalBackend(
 	timeout time.Duration,
 	port int,
@@ -1545,7 +1549,20 @@ func dialLocalBackend(
 ) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return dialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	conn, err := dialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err == nil || ctx.Err() != nil {
+		return conn, err
+	}
+	if conn, err6 := dialContext(ctx, "tcp", fmt.Sprintf("[::1]:%d", port)); err6 == nil {
+		return conn, nil
+	}
+	return nil, err
+}
+
+// DialApp connects to the app on a local port the way the tunnel does.
+func DialApp(timeout time.Duration, port int) (net.Conn, error) {
+	var dialer net.Dialer
+	return dialLocalBackend(timeout, port, dialer.DialContext)
 }
 
 func jitter(d, ceiling time.Duration) time.Duration {

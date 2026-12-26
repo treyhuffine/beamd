@@ -5,6 +5,52 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-26
+
+### Added
+
+- **One command gets you to a live link.** On a computer without a login,
+  `beamd open` and `beamd run` open a page in your browser where you approve the
+  computer, then open the link. `beamd login` still works on its own.
+- **Coding agents can start from nothing.** Without a terminal, the command prints
+  a link for a person to approve and exits 2. Running it again finishes the login.
+  The waiting login is kept in `~/.beamd/login.json`, so repeated commands share
+  one link. When a browser opened on the computer, the command waits up to 45
+  seconds for the approval first.
+- `beamd mcp` starts without a login. The first tool call returns the link to
+  approve as a tool error, and the next call goes on. The background agent starts
+  with the first tool call too, instead of with the server.
+- `beamd open` tells you when nothing answers on the port, and when a Vite or
+  webpack dev server refuses the link's address, with the `beamd run` command that
+  fixes it.
+- Someone who opens a link in a browser gets a readable page when the app isn't
+  running (502) or nothing is open there (404). `curl`, webhook senders and other
+  programs get the same bodies as before.
+- The edge tells the control plane when a link opens, with a `POST` to
+  `/api/internal/tunnel-opened` next to the `token_store` URL. It stops when the
+  control plane answers 404 or 405.
+
+### Changed
+
+- The login link has the code in it, so there is nothing to type. The CLI opens it
+  in a browser, except over SSH, in CI, with `BROWSER=none` or on Linux without a
+  display. With a control plane that doesn't send `verification_uri_complete`, it
+  asks for the code as before.
+- `beamd login` prints `Logged in as acme (beamd.run:443)` on success, and exits 2
+  with the link when there is no terminal. A denied or expired login ends with
+  `login: the login was denied` or `login: the link expired before anyone approved
+  it`.
+- Commands that need a login and can't start one say ``not logged in. Run `beamd
+  login` `` instead of `no account configured`.
+- The line that `beamd open` and `beamd run` print shows `http://localhost:<port>`
+  instead of `http://127.0.0.1:<port>`.
+
+### Fixed
+
+- **Links reach apps that listen on `::1` only**, such as Vite, Angular and Astro
+  with their defaults on macOS. The client tries `127.0.0.1` and then `::1`, so
+  `--host 127.0.0.1` is no longer needed. `beamd run` waits for either address.
+
 ## [0.0.14] - 2026-12-24
 
 ### Fixed

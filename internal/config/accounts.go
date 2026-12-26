@@ -81,6 +81,15 @@ func beamdDir() (string, error) {
 // GlobalPath is ~/.beamd/config.
 func GlobalPath() (string, error) { return DefaultClientPath() }
 
+// PendingLoginPath is where a login waits for its approval.
+func PendingLoginPath() (string, error) {
+	d, err := beamdDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(d, "login.json"), nil
+}
+
 func accountsDir() (string, error) {
 	d, err := beamdDir()
 	if err != nil {

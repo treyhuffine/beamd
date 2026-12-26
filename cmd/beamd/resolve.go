@@ -63,14 +63,16 @@ type tunnelContext struct {
 	ProjectDir  string          // dir the project file was found in ("" if none)
 	Global      *config.Global  // global config (current + naming defaults)
 	Cwd         string
+	flags       *clientFlags
 	authErr     string // why Client is nil/unusable, as an actionable message
+	loginServer string // where a login would fix that, "" when one wouldn't
 }
 
 // resolveContext runs the full identity ladder. It never exits for an
 // unresolved account (so read-only commands can operate on an absent agent);
 // commands needing credentials call mustAuth().
 func resolveContext(cf *clientFlags) *tunnelContext {
-	ctx := &tunnelContext{}
+	ctx := &tunnelContext{flags: cf}
 	ctx.Cwd, _ = os.Getwd()
 
 	// Explicit --config short-circuits the whole ladder (automation/Flow).
@@ -93,13 +95,27 @@ func resolveContext(cf *clientFlags) *tunnelContext {
 	ctx.loadProjectAndGlobal()
 
 	server, source := selectAccount(cf, ctx.Project, ctx.Global)
+	if server == "" && source == "" {
+		ctx.loginServer = normalizeServerAddr(controlPlaneHost())
+	} else if server != "" && !config.AccountExists(server) {
+		ctx.loginServer = server
+	}
+	// Someone may have approved a login that an earlier command started.
+	if ctx.loginServer != "" {
+		if acct := finishPendingLogin(ctx.loginServer); acct != nil {
+			ctx.loginServer = ""
+			ctx.Global, _ = config.LoadGlobal()
+			ctx.use(acct)
+			return ctx
+		}
+	}
 	ctx.Server = server
 
 	if server == "" {
 		if source == "ambiguous" {
 			ctx.authErr = "you have multiple accounts — pass --server <edge>, run `beamd link`, or set a current one with `beamd login`"
 		} else {
-			ctx.authErr = "no account configured — run `beamd login`"
+			ctx.authErr = "not logged in. Run `" + self() + " login`"
 		}
 		ctx.Scope = *cf.scope
 		return ctx
@@ -108,10 +124,10 @@ func resolveContext(cf *clientFlags) *tunnelContext {
 	if !config.AccountExists(server) {
 		if source == "project" {
 			ctx.authErr = fmt.Sprintf(
-				"this project tunnels through %q, but you're not logged into it — run `beamd login --server %s`",
-				server, server)
+				"this project tunnels through %q, but you're not logged into it. Run `%s login --server %s`",
+				server, self(), server)
 		} else {
-			ctx.authErr = fmt.Sprintf("not logged into %q — run `beamd login --server %s`", server, server)
+			ctx.authErr = fmt.Sprintf("not logged into %q. Run `%s login --server %s`", server, self(), server)
 		}
 		ctx.AgentSocket, _ = config.AgentSocketFor(server) // best-effort for read-only cmds
 		ctx.Scope = *cf.scope
@@ -123,13 +139,19 @@ func resolveContext(cf *clientFlags) *tunnelContext {
 		fmt.Fprintln(os.Stderr, "load account:", err)
 		os.Exit(1)
 	}
+	ctx.use(a)
+	return ctx
+}
+
+// use points the command at an account.
+func (ctx *tunnelContext) use(a *config.Account) {
 	a.Server = normalizeServerAddr(a.Server) // tolerate a port-less server:
 	ctx.Account = a
 	ctx.Client = a.Client()
-	ctx.ConfigPath, _ = config.AccountPath(server)
-	ctx.AgentSocket, _ = config.AgentSocketFor(server)
-	ctx.Scope = resolveScope(cf, ctx.Project, a)
-	return ctx
+	ctx.Server = a.Server
+	ctx.ConfigPath, _ = config.AccountPath(a.Server)
+	ctx.AgentSocket, _ = config.AgentSocketFor(a.Server)
+	ctx.Scope = resolveScope(ctx.flags, ctx.Project, a)
 }
 
 // loadProjectAndGlobal populates ctx.Project + ctx.Global, surfacing a parse

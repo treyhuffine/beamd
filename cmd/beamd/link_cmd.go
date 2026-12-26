@@ -42,7 +42,7 @@ func linkCmd(args []string) {
 	noConfig := ""
 	rc := resolveContext(&clientFlags{server: serverFlag, scope: scopeFlag, config: &noConfig})
 	if rc.Account == nil {
-		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "no account — run `beamd login` first"))
+		fmt.Fprintln(os.Stderr, orMsg(rc.authErr, "not logged in. Run `"+self()+" login` first"))
 		os.Exit(2)
 	}
 

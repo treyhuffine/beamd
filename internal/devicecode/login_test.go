@@ -1,9 +1,9 @@
 package devicecode
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,7 +63,8 @@ func TestLogin_FullFlow(t *testing.T) {
 	mux.HandleFunc("/api/device/code", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(DeviceCodeResponse{
 			DeviceCode: "dc-internal-7", UserCode: userCode,
-			ExpiresIn: 30, Interval: 1,
+			VerificationURIComplete: "http://" + r.Host + "/device?user_code=" + userCode,
+			ExpiresIn:               30, Interval: 1,
 		})
 	})
 
@@ -89,16 +90,22 @@ func TestLogin_FullFlow(t *testing.T) {
 		VerificationURI: srv.URL + "/device",
 	}
 
-	out := &bytes.Buffer{}
-	// Speed the test up: bypass the default 5s interval via Discovery (Interval=0 in
-	// DeviceCodeResponse → default 5s). Use a custom hc with the http.Client; the
-	// test runs fast because we poll once-pending, then succeed.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	res, err := Login(ctx, http.DefaultClient, disc, out)
+	p, err := Start(ctx, http.DefaultClient, disc)
 	if err != nil {
-		t.Fatalf("Login: %v", err)
+		t.Fatalf("Start: %v", err)
+	}
+	if p.UserCode != userCode || p.URL != srv.URL+"/device?user_code="+userCode || !p.URLHasCode {
+		t.Errorf("pending = %+v, want the link with the code in it", p)
+	}
+	if _, err := p.Poll(ctx, http.DefaultClient); !errors.Is(err, ErrPending) {
+		t.Fatalf("first poll: err = %v, want ErrPending", err)
+	}
+	res, err := p.Wait(ctx, http.DefaultClient)
+	if err != nil {
+		t.Fatalf("Wait: %v", err)
 	}
 	if res.Token != finalToken {
 		t.Errorf("token = %q, want %q", res.Token, finalToken)
@@ -108,12 +115,6 @@ func TestLogin_FullFlow(t *testing.T) {
 	}
 	if len(res.Scopes) != 2 || res.Scopes[0].Slug != "trey" || res.Scopes[1].Slug != "acme" {
 		t.Errorf("scopes = %+v, want [trey, acme]", res.Scopes)
-	}
-	if !strings.Contains(out.String(), userCode) {
-		t.Errorf("user code not printed:\n%s", out.String())
-	}
-	if !strings.Contains(out.String(), "logged in") {
-		t.Errorf("missing 'logged in' confirmation:\n%s", out.String())
 	}
 }
 
@@ -135,11 +136,17 @@ func TestLogin_AccessDeniedFailsImmediately(t *testing.T) {
 		TokenURL:        srv.URL + "/api/device/token",
 		VerificationURI: srv.URL + "/device",
 	}
-	out := &bytes.Buffer{}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	_, err := Login(ctx, http.DefaultClient, disc, out)
+	p, err := Start(ctx, http.DefaultClient, disc)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if p.URL != srv.URL+"/device" || p.URLHasCode {
+		t.Errorf("pending = %+v, want the plain link from an older web app", p)
+	}
+	_, err = p.Wait(ctx, http.DefaultClient)
 	if err == nil {
 		t.Fatal("expected error on access_denied")
 	}
@@ -159,5 +166,12 @@ func TestNormalizeDiscoveryURL(t *testing.T) {
 		if got := normalizeDiscoveryURL(c.in); got != c.want {
 			t.Errorf("normalizeDiscoveryURL(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+func TestPoll_KeepsWaitingWhenTheServerIsUnreachable(t *testing.T) {
+	p := &Pending{TokenURL: "http://127.0.0.1:1/api/device/token", DeviceCode: "dc", Interval: 1}
+	if _, err := p.Poll(context.Background(), http.DefaultClient); !errors.Is(err, ErrPending) {
+		t.Errorf("err = %v, want ErrPending so a network blip doesn't end the login", err)
 	}
 }

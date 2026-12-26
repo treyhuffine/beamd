@@ -56,7 +56,9 @@ The first thing the CLI fetches. Return the device-code URLs:
 Req: `{}`. Res (RFC 8628-shaped):
 ```json
 { "device_code":"<32 random bytes, hex>", "user_code":"WXYZ-7K9P",
-  "verification_uri":"https://beamd.ai/device", "expires_in":600, "interval":5 }
+  "verification_uri":"https://beamd.ai/device",
+  "verification_uri_complete":"https://beamd.ai/device?user_code=WXYZ-7K9P",
+  "expires_in":1800, "interval":2 }
 ```
 Persist a `device_codes` row (**hash** the device_code; `user_code` may be plaintext, case-insensitive lookup, short TTL).
 
@@ -75,8 +77,8 @@ Req: `{"device_code":"…"}`.
 - Once returned, mark the device_code consumed (a second poll → `expired_token`).
 
 ### 4. `GET /device` (the only user-facing page)
-User signs in (better-auth — Google/GitHub/magic-link/your call), enters the
-`user_code`, approves. On confirm: **issue a user session**, mark the row
+The CLI opens `/device?user_code=…`. User signs in (better-auth —
+Google/GitHub/magic-link/your call), checks that the code matches, approves. On confirm: **issue a user session**, mark the row
 approved, and attach the assigned `edge` + `scopes`. If the user is brand new,
 **claim a personal slug and provision its DNS + cert before returning** —
 otherwise their first `open` hangs on DNS resolution.

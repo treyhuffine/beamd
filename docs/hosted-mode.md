@@ -278,7 +278,7 @@ tunnels stay public by default, as today.)
 
 ## 2. Endpoints your web app must expose
 
-Four HTTP endpoints, all called by beamd. None are user-facing.
+Five HTTP endpoints, all called by beamd. The last one is optional. None are user-facing.
 
 | Endpoint | Caller | Purpose |
 |---|---|---|
@@ -286,12 +286,13 @@ Four HTTP endpoints, all called by beamd. None are user-facing.
 | `POST /api/device/code` | beamd CLI, once per login | Issue a device + user code |
 | `POST /api/device/token` | beamd CLI, polling | Return the **user session** once the user approves |
 | `POST /api/internal/requests` | beamd, batched | Receive per-request event batches for billing + analytics |
+| `POST /api/internal/tunnel-opened` | beamd, once per opened link | Optional. Lets the web app show a link the moment it's live (§2.6) |
 
 Plus one user-facing page:
 
 | Page | Caller | Purpose |
 |---|---|---|
-| `GET /device` | developer's browser | Enter the user code + sign in + approve |
+| `GET /device?user_code=…` | developer's browser | Sign in, check the code and approve |
 
 Beamd is configured to call these via `auth_discovery:` and
 `request_reporter:` in `beamd.yaml`. See
@@ -474,10 +475,17 @@ which is RFC 8628-shaped.
   "device_code":       "<32 random bytes, hex>",
   "user_code":         "ABCD-1234",
   "verification_uri":  "https://app.example.com/device",
-  "expires_in":        600,
-  "interval":          5
+  "verification_uri_complete": "https://app.example.com/device?user_code=ABCD-1234",
+  "expires_in":        1800,
+  "interval":          2
 }
 ```
+
+`verification_uri_complete` is optional. With it, the CLI opens that link in the
+browser and nobody types a code. Without it, the CLI prints `verification_uri` and
+the code to type. `expires_in` and `interval` fall back to 600 and 5 when they're
+missing. Half an hour is a good lifetime, because a coding agent has to pass the
+link to a person who may not be at the computer.
 
 **State to persist:** create a `device_codes` row with
 `(device_code, user_code, expires_at, status: 'pending', approved_user_id: null, issued_session_id: null)`.
@@ -490,7 +498,7 @@ on lookup.
 
 **Don't** store the device_code in plaintext — hash it like a token.
 The user_code can be plaintext since it's high-entropy in the moment
-and expires in 10 minutes.
+and expires in 30 minutes.
 
 ---
 
@@ -561,7 +569,7 @@ stays the self-host opt-out.
 ```
 
 Error codes mirror RFC 8628 §3.5. The CLI handles each of these
-explicitly — see `Login()` in `internal/devicecode/login.go:122-138`.
+explicitly — see `Poll()` in `internal/devicecode/login.go`.
 
 **Important:** once `access_token` is returned, mark the device_code
 row consumed. A second poll with the same device_code should return
@@ -571,25 +579,32 @@ row consumed. A second poll with the same device_code should return
 
 ### 2.4 `GET /device` (the approval page)
 
-This is the only user-facing piece. The CLI prints:
+This is the only user-facing piece. `beamd open`, `beamd run` and `beamd login` open
+it in the browser on a computer without a login, and print:
 
 ```
-Open this URL in your browser:
-  https://app.example.com/device
+To open your link, approve this computer:
 
-And enter this code:
-  ABCD-1234
+  https://app.example.com/device?user_code=ABCD-1234
+
+It should be open in your browser now. Check that it shows ABCD-1234.
+Waiting for you to approve…
 ```
+
+Without a terminal, as in a coding agent, the CLI prints the link for a person to
+approve and exits 2. The next command finishes the login.
 
 UX:
 
-1. User lands on `/device`. If they're not signed in, route them
-   through better-auth (Google/GitHub/magic-link — your call).
-2. After auth, show a form: "Enter the code from your CLI" → user
-   types `ABCD-1234`.
+1. User lands on `/device?user_code=…`. If they're not signed in, route them
+   through better-auth (Google/GitHub/magic-link — your call) and back, with the
+   code still in the URL.
+2. Fill in the code from `user_code`. Show a form to type it only when the
+   parameter is missing.
 3. Look up the `device_codes` row by `user_code`. If missing,
    expired, or already-consumed, show an error.
-4. Show a confirm screen: "Approve **beamd** to sign in as **you** on this
+4. Show a confirm screen with the code on it, so the user can compare it with the
+   terminal: "Approve **beamd** to sign in as **you** on this
    device? It will be able to act across your orgs. (Click confirm.)" Include
    device fingerprint if you have it, IP, geolocation hint — same shape as
    GitHub's device-code flow.
@@ -663,6 +678,26 @@ idempotent; when in doubt, accept + enqueue.
 
 **Shared secret.** Same model as the verify endpoint:
 `BEAMD_REQUESTS_SECRET` on beamd, matched on the receiver.
+
+---
+
+### 2.6 `POST /api/internal/tunnel-opened` (optional)
+
+The edge sends this once each time a link opens, so a new user's browser can show
+it the moment it's live instead of at its first visit.
+
+```
+POST /api/internal/tunnel-opened
+Authorization: Bearer <BEAMD_AUTH_VERIFY_SECRET>
+Content-Type: application/json
+
+{"slug": "acme", "name": "web", "host": "web-acme.example.app"}
+```
+
+The URL comes from `token_store`: the same path with `verify-token` replaced by
+`tunnel-opened`. Best effort, with no retries, and it never holds up the link.
+Answer 200 for slugs you don't know too. After a 404 or 405 the edge stops sending
+until it restarts, so a web app without this endpoint needs nothing.
 
 ---
 
@@ -925,7 +960,8 @@ BEAMD_DNS_PROVIDER_CREDS=<Cloudflare token, if beamd still
                             app writes DNS and beamd doesn't need it>
 ```
 
-The CLI fetches `/.well-known/beam-auth` on `beamd login` (no `--token`) to
+The CLI fetches `/.well-known/beam-auth` when it logs in (`beamd login` without
+`--token`, or `beamd open` and `beamd run` on a computer without a login) to
 discover the device-code endpoints. **In the hosted multi-domain setup the
 CLI's baked-in default is the control plane, so the control plane serves
 `/.well-known/beam-auth` directly** (returning the `device_code_url` /
@@ -1049,13 +1085,14 @@ working tunnel:
    - Picks a droplet (round-robin).
    - Writes Cloudflare A records.
    - Inserts `workspaces` row.
-3. User installs the CLI and runs `beamd login` (no flags) → it hits the
-   baked-in **control plane**, does browser/device-code, and the approval
-   response assigns the account's **edge** (paid vs free domain) + scope set.
-   The CLI stores a **user session** keyed by that edge; `acme` becomes the
-   default scope. (Self-host instead passes `--server <edge> --token`.)
-4. User runs `beamd open 3001 --as api` — it lands in scope `acme` (their
-   default; `--scope` or a project `beamd.yaml` would pick another).
+3. User runs `npx @beamd/cli open 3001 --as api`. The computer has no login, so the
+   CLI hits the baked-in **control plane**, opens the approval page in the browser,
+   and the approval response assigns the account's **edge** (paid vs free domain) +
+   scope set. The CLI stores a **user session** keyed by that edge; `acme` becomes
+   the default scope. (Self-host instead runs `beamd login --server <edge> --token`
+   first.)
+4. The same command goes on to open the link in scope `acme` (their default;
+   `--scope` or a project `beamd.yaml` would pick another).
 5. Client dials the assigned edge. `auto` prefers QUIC on UDP 443 and falls
    back to TLS/yamux on TCP 443; both carry the same control `hello` with the
    session token and requested scope `acme`.

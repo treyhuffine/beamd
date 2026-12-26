@@ -20,7 +20,14 @@ import (
 func TestMultiHostRegistration(t *testing.T) {
 	// Stub control plane: scope `turing` answers on slug `turing` + alias
 	// `oldturing`, plus the verified custom domain `acme.example`.
+	opened := make(chan map[string]string, 1)
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/tunnel-opened" && r.Header.Get("Authorization") == "Bearer test-secret" {
+			var got map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			opened <- got
+			return
+		}
 		if r.URL.Path != "/scope-hostnames" || r.URL.Query().Get("slug") != "turing" {
 			w.WriteHeader(404)
 			return
@@ -54,6 +61,16 @@ func TestMultiHostRegistration(t *testing.T) {
 	// The returned URL renders on the primary custom domain.
 	if want := "https://api.acme.example"; url != want {
 		t.Errorf("register URL = %q, want %q (the primary custom domain)", url, want)
+	}
+
+	// The control plane hears about it, with the host the user was shown.
+	select {
+	case got := <-opened:
+		if got["slug"] != "turing" || got["name"] != "api" || got["host"] != "api.acme.example" {
+			t.Errorf("announced %v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the open link was never announced")
 	}
 
 	// The tunnel is registered under all hosts: both slugs + the custom domain.

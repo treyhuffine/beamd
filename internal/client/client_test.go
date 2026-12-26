@@ -343,3 +343,18 @@ func TestResumeBeforeTheEdgeIsReachable(t *testing.T) {
 		t.Errorf("slug = %q", c.Slug())
 	}
 }
+
+// Node resolves "localhost" to ::1 alone on macOS, so that's where a default
+// Vite server listens.
+func TestDialApp_FindsAnAppOnIPv6Only(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 here:", err)
+	}
+	defer func() { _ = ln.Close() }()
+	conn, err := DialApp(time.Second, ln.Addr().(*net.TCPAddr).Port)
+	if err != nil {
+		t.Fatalf("DialApp: %v", err)
+	}
+	_ = conn.Close()
+}

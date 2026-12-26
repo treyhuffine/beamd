@@ -11,20 +11,35 @@ below has `--json`, it prints one JSON value on stdout when it succeeds, so pars
 that instead of scraping text. When it fails, it exits with a non-zero code and
 puts a plain-text message on stderr.
 
-## 1. Check the CLI and the login
+## 1. The first time on a computer
 
-```bash
-beamd version
-beamd whoami --json    # {"loggedIn":false} means there is no login yet
+`beamd version` tells you whether the CLI is installed. If it isn't, ask the user
+to run `npm install -g @beamd/cli`, or prefix commands with `npx @beamd/cli@latest`
+for a one-off.
+
+There is no separate login step. Open the tunnel as in section 2. On a computer
+nobody has approved, the command exits 2 and prints this on stderr:
+
+```text
+A person has to approve this computer once. Send them this link:
+
+  https://www.beamd.ai/device?user_code=ABCD-2345
+
+Check that the page shows ABCD-2345. The link works for 30 more minutes, on any device.
+When they've approved it, run this same command again.
 ```
 
-- **Not installed:** ask the user to run `npm install -g @beamd/cli`. For a
-  one-off without installing, prefix commands with `npx @beamd/cli@latest`.
-- **Not logged in:** ask the user to run `beamd login`. It prints a link and a
-  code. They open the link in any browser and approve this machine, which a
-  person has to do. Wait for them to confirm, then continue.
-- To prove the credentials work against the server without opening a tunnel:
-  `beamd check --json` returns `{"ok":true,...}`.
+- Send the user the link and the code exactly as printed. Only they can approve
+  it, on any device. New users create their account on the same page.
+- When they say it's approved, run the same command again. It finishes the login
+  and opens the tunnel. Running it earlier gives the same link, so don't loop.
+- If there is a browser on the computer, the page opens there and the command
+  waits up to 45 seconds first, so it may just succeed. Give it at least 60
+  seconds before you stop it.
+- If it says to run `beamd login` instead, the CLI is an old version. Update it
+  with `npm install -g @beamd/cli@latest`.
+- `beamd check --json` returns `{"ok":true,...}` when the login works, without
+  opening a tunnel.
 
 ## 2. Open a tunnel
 
@@ -40,7 +55,7 @@ traffic to an app. It cannot start or restart that app.
   independent of the chat. A terminal job, including one started with
   `&` or `nohup`, can disappear when the session is cleaned up. Keep
   private files and unrelated services out of the serving directory.
-- In a fresh command, open the exact local page on `127.0.0.1` and check
+- In a fresh command, open the exact local page on `localhost` and check
   that it serves the intended app. Use `beamd list --json` to reuse an
   existing tunnel only if its destination and scope match.
 
@@ -146,7 +161,8 @@ Never print, log or commit an API key.
 
 ## 7. Troubleshooting
 
-- For a 502, check the exact page locally first. If the server stopped,
+- When a link shows "The app behind this link isn't answering" or a 502, check
+  the exact page locally first. If the server stopped,
   restart it on the same port under a supervisor. Retry the original
   HTTPS URL before changing the tunnel. If the local page works, compare
   the listed port and scope, check host restrictions and connection
@@ -167,4 +183,6 @@ Never print, log or commit an API key.
 
 If the Beamd MCP server (`beamd mcp`) is already configured, its tools
 (`expose_port`, `list_tunnels`, `remove_tunnel`, `whoami`) do the same things as
-`open -d`, `list`, `close` and `whoami`. Use whichever is available.
+`open -d`, `list`, `close` and `whoami`. Use whichever is available. On a computer
+nobody has approved, a tool returns the same link as an error. Send it to the user
+and call the tool again once they've approved it.

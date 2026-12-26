@@ -367,13 +367,7 @@ func (e *Edge) hostKnownForCert(name string) bool {
 // SetHostnamesEndpoint overrides the scope-hostnames endpoint + secret (tests
 // point this at a stub control plane to exercise multi-host registration).
 func (e *Edge) SetHostnamesEndpoint(url, secret string) {
-	e.hostnames = &hostnamesClient{
-		url:    url,
-		secret: secret,
-		ttl:    5 * time.Minute,
-		client: &http.Client{Timeout: 5 * time.Second},
-		cache:  make(map[string]hostnamesEntry),
-	}
+	e.hostnames = hostnamesClientAt(url, secret)
 }
 
 // trafficPath returns where the bandwidth store persists, or "" to keep
@@ -1540,6 +1534,7 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 	// evicted above, so dropSession won't decrement it again).
 	e.metrics.activeTunnels.Add(1 - int64(len(displaced)))
 	slog.Info("registered", "slug", sess.slug, "name", name, "host", primary, "hosts", len(hosts))
+	e.hostnames.announce(sess.slug, name, primary)
 	return "https://" + primary, nil
 }
 
@@ -1816,7 +1811,9 @@ func (e *Edge) handler(w http.ResponseWriter, r *http.Request) {
 		rr.Header().Set("Retry-After", "1")
 		http.Error(rr, "the server is restarting, try again in a moment", http.StatusServiceUnavailable)
 	} else if route == nil {
-		http.Error(rr, "no route for host "+host, http.StatusNotFound)
+		if !writeErrorPage(rr, r, http.StatusNotFound, linkNotOpen, host) {
+			http.Error(rr, "no route for host "+host, http.StatusNotFound)
+		}
 	} else if declaredBodyTooLarge {
 		// Reject a known oversized request before opening a tunnel stream. The
 		// MaxBytesReader below remains authoritative for chunked/unknown-length
@@ -2108,6 +2105,9 @@ func (e *Edge) proxyFor(host string) *httputil.ReverseProxy {
 				w.Header().Set("Retry-After", "1")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = io.WriteString(w, `{"error":"tunnel capacity reached"}`+"\n")
+				return
+			}
+			if writeErrorPage(w, r, http.StatusBadGateway, appNotAnswering, host) {
 				return
 			}
 			w.WriteHeader(http.StatusBadGateway)
