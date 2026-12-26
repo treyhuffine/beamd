@@ -90,6 +90,9 @@ flat edge, or `*.<slug>.beam.example.com` per developer when you namespace.
 # npm (no Go toolchain needed; great for bundling into a Node app)
 npm i -g @beamd/cli     # installs the `beamd` command; or ad-hoc: npx @beamd/cli <cmd>
 
+# Without Node (macOS and Linux)
+curl -fsSL https://www.beamd.ai/install.sh | sh
+
 # Docker (for running the edge)
 docker pull ghcr.io/treyhuffine/beamd:latest
 
@@ -261,6 +264,20 @@ output (one object/array, nothing else) — see
 [`docs/agent-api.md`](docs/agent-api.md) for driving beamd from another
 program.
 
+### Updating
+
+```
+beamd upgrade           # get the newest version, the way you installed Beamd
+beamd upgrade --check   # only look
+```
+
+Links held in the background move to the new version and are back within seconds,
+with the same URLs. A command that holds a link in a terminal keeps its version
+until you stop it.
+
+Beamd says when a newer version is out, at most once a day and on stderr. Nothing
+updates by itself. `npx @beamd/cli@latest` is always the newest version.
+
 ### Naming the tunnel
 
 The subdomain label defaults to the port number. Set it explicitly, or
@@ -426,6 +443,7 @@ Every field in `beamd.yaml` can be overridden by the matching
 | `max_tunnels_per_token` | defaults to 0 (unlimited) | Self-hosted tunnel quota across all clients of a workspace. Zero or negative = unlimited; positive = cap. An explicit existing 25 stays 25. HTTP token stores use the grant's positive `max_tunnels`, then a positive configured cap, otherwise a safe fallback of 25 |
 | `max_request_body_bytes` | defaults to 32 MiB (`33554432`) | Per-request public body cap; oversized requests get HTTP 413. Set `-1` to disable |
 | `home_url` | no | Where a visit to the bare `base_domain` goes, path included. With `https://example.com`, `/abuse` on the base domain leads to `https://example.com/abuse`. Empty answers 404 |
+| `releases_url` | no | The releases page this edge reads the newest version of beamd from, to tell clients that are behind, such as `https://github.com/treyhuffine/beamd/releases`. Empty: the edge contacts nobody and tells clients its own version |
 | `preview_embed` | defaults to false | Strip `X-Frame-Options` + CSP `frame-ancestors` from tunnel responses so previews embed cross-origin in an iframe |
 
 ### Capacity

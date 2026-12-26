@@ -95,7 +95,7 @@ else
   beamd open "$app_port" -d --as app
   expect 200 10 "opened"
 fi
-beamd status | grep -q 'starts with this computer' || { beamd status; echo "FAIL  not a service"; exit 1; }
+beamd status | grep 'starts with this computer' >/dev/null || { beamd status; echo "FAIL  not a service"; exit 1; }
 
 old=$(agent_pid)
 kill -9 "$old"
@@ -110,7 +110,7 @@ expect 200 0 "beamd reload"
 # stop, and later its service manager starts it.
 kill "$(agent_pid)"
 expect 404 10 "the computer goes down"
-beamd list | grep -q "^app .*unhealthy"
+beamd list | grep "^app .*unhealthy" >/dev/null
 if [ "$(uname)" = Linux ]; then
   sudo -n systemctl restart "user@$(id -u).service"
 else

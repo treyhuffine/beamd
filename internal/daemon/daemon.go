@@ -260,6 +260,8 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 		Port:       req.Port,
 		Slug:       d.client.Slug(),
 		BaseDomain: d.client.BaseDomain(),
+
+		LatestVersion: d.client.LatestVersion(),
 	})
 }
 
@@ -331,6 +333,7 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		ReconnectCount:      diagnostics.ReconnectCount,
 		LastCloseReason:     diagnostics.LastCloseReason,
 		AccessProblem:       diagnostics.AccessProblem,
+		LatestVersion:       d.client.LatestVersion(),
 	})
 }
 

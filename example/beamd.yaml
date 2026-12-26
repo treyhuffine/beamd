@@ -80,6 +80,11 @@ preview_embed: false
 # own hostnames and aren't affected. Leave it out and the base domain answers 404.
 # home_url: https://example.com
 
+# Clients hear about a newer beamd from the edge. By default that's the version
+# this edge runs, so they follow it. Set a releases page to tell them about the
+# newest release instead. The edge then reads that page every 30 minutes.
+# releases_url: https://github.com/treyhuffine/beamd/releases
+
 # Hosted-deployment only: advertise device-code login endpoints at
 # /.well-known/beam-auth. The CLI's `beamd login` (no --token)
 # fetches this and runs the browser-based flow against the URLs below.

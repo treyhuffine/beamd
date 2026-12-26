@@ -15,7 +15,8 @@ puts a plain-text message on stderr.
 
 `beamd version` tells you whether the CLI is installed. If it isn't, ask the user
 to run `npm install -g @beamd/cli`, or prefix commands with `npx @beamd/cli@latest`
-for a one-off.
+for a one-off. On a computer without Node, the command is
+`curl -fsSL https://www.beamd.ai/install.sh | sh`.
 
 There is no separate login step. Open the tunnel as in section 2. On a computer
 nobody has approved, the command exits 2 and prints this on stderr:
@@ -173,11 +174,27 @@ Never print, log or commit an API key.
   of retrying: the agent reconnects by itself once access is back.
 - An error that starts with `over_limit` names the limit. Close tunnels you
   opened and no longer need, or ask the user which to close.
-- After a new `beamd login` or an update of Beamd, `beamd reload` restarts the
-  background agent. Its tunnels come back with the same URLs. With `--config`
-  they don't, so reopen those afterwards.
+- After a new `beamd login`, `beamd reload` restarts the background agent. Its
+  tunnels come back with the same URLs. With `--config` they don't, so reopen
+  those afterwards.
 - In a container the agent isn't a service. If the container restarted,
   `beamd reload` brings the tunnels back, as long as `~/.beamd` was kept.
+
+## 8. Updates
+
+When a newer version is out, `open` and `run` say so on stderr once a day. With
+`--json`, they and `status` have it every time:
+
+```json
+{"url":"https://...","update":{"version":"0.0.17","command":"beamd upgrade"}}
+```
+
+The link you just opened works, so finish the task first. Then tell the user, and
+run the command if they say yes. `beamd upgrade` installs the new version the way
+Beamd was installed. Every link in the background is unreachable for a few seconds
+meanwhile, so don't run it while something depends on one. Versions before 0.0.16
+don't have the command: use `npm install -g @beamd/cli@latest`, then
+`beamd reload`.
 
 ## MCP
 

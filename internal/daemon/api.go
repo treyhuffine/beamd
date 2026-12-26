@@ -22,6 +22,8 @@ type OpenResponse struct {
 	Port       int    `json:"port"`
 	Slug       string `json:"slug"`
 	BaseDomain string `json:"baseDomain"`
+	// LatestVersion is the newest beamd the edge knows of, "" if it doesn't say.
+	LatestVersion string `json:"latestVersion,omitempty"`
 }
 
 // CloseRequest is the body of POST /close.
@@ -65,6 +67,8 @@ type HealthzResponse struct {
 	// AccessProblem explains why the edge refuses the agent's credentials, and
 	// is empty while they are good.
 	AccessProblem string `json:"accessProblem,omitempty"`
+	// LatestVersion is what the edge said when it last opened a tunnel.
+	LatestVersion string `json:"latestVersion,omitempty"`
 }
 
 // ErrorResponse is returned for HTTP errors with structured detail.

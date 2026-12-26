@@ -72,6 +72,11 @@ type Server struct {
 	// its /abuse page. Empty = the base domain answers 404.
 	HomeURL string `yaml:"home_url"`
 
+	// ReleasesURL is the releases page this edge reads the newest version of
+	// beamd from, to tell clients that are behind. Empty = it tells them its own
+	// version, so a self-hosted edge calls nobody and its clients follow it.
+	ReleasesURL string `yaml:"releases_url"`
+
 	// DataDir is where beamd persists state (cert cache, ACME
 	// account, etc.). Created if missing.
 	DataDir string `yaml:"data_dir"`
@@ -293,6 +298,13 @@ func (s *Server) Validate() error {
 			return fmt.Errorf("home_url %q is the base domain itself, so visits would loop", s.HomeURL)
 		}
 		s.HomeURL = strings.TrimRight(s.HomeURL, "/")
+	}
+	if s.ReleasesURL != "" {
+		u, err := url.Parse(s.ReleasesURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("releases_url %q must be a full address such as https://github.com/treyhuffine/beamd/releases", s.ReleasesURL)
+		}
+		s.ReleasesURL = strings.TrimRight(s.ReleasesURL, "/")
 	}
 	switch s.RequestLog.IPMode {
 	case "", "truncate", "off":
@@ -528,6 +540,7 @@ func applyServerEnvOverrides(s *Server) error {
 		{"BEAMD_DATA_DIR", &s.DataDir},
 		{"BEAMD_METRICS_TOKEN", &s.MetricsToken},
 		{"BEAMD_HOME_URL", &s.HomeURL},
+		{"BEAMD_RELEASES_URL", &s.ReleasesURL},
 	}
 	for _, item := range legacyStringEnvs {
 		if v := os.Getenv(item.name); v != "" {

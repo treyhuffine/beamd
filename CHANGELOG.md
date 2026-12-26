@@ -5,6 +5,24 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`beamd upgrade` gets the newest version**, the way this copy was installed: with
+  npm, pnpm, bun or yarn, or by downloading the program and checking it against
+  the release's checksums. Links held in the background move to the new version
+  and are back within seconds, with the same URLs. `beamd upgrade --check` only
+  looks.
+- **Beamd says when a newer version is out.** `beamd open` and `beamd run` mention
+  it at most once a day, on stderr, and `beamd status` has a line for it. With
+  `--json`, all three have an `update` field with the version and the command that
+  gets it. The MCP server's `expose_port` adds a second text block after the link.
+  Nothing updates by itself. The client learns the version from the edge it's
+  connected to, so it contacts nobody else.
+- `releases_url` (`BEAMD_RELEASES_URL`) names the releases page an edge reads the
+  newest version from. Without it, an edge contacts nobody and tells clients its
+  own version, so the clients of a self-hosted edge follow the edge.
+- `GET /healthz` and `POST /open` on the agent's local API have `latestVersion`.
+
 ## [0.0.15] - 2026-12-26
 
 ### Added

@@ -205,6 +205,8 @@ type Client struct {
 	tcpFallbackAt  time.Time
 
 	quicDialer quicCandidateDialer
+
+	latestVersion atomic.Pointer[string] // see LatestVersion
 }
 
 type controlReply struct {
@@ -376,6 +378,15 @@ func (c *Client) BaseDomain() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.baseDomain
+}
+
+// LatestVersion is the newest beamd the edge knew of when it last opened a
+// tunnel for this client, or "".
+func (c *Client) LatestVersion() string {
+	if v := c.latestVersion.Load(); v != nil {
+		return *v
+	}
+	return ""
 }
 
 // Shape is the edge's URL shape from hello_ok (hyphen|subdomain|flat). Empty
@@ -1329,6 +1340,7 @@ func (c *Client) readControl(s *session) {
 				slog.Warn("client: parse registered", "err", err.Error())
 				continue
 			}
+			c.latestVersion.Store(&msg.LatestVersion)
 			if pending != nil && pending.name == msg.Name {
 				pending.ch <- controlReply{registered: &msg}
 			} else {
