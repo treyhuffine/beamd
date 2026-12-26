@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-26
+
 ### Added
 
 - **One command gets you to a live link.** On a computer without a login,
