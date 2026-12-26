@@ -111,6 +111,10 @@ platforms, creates a **draft** GitHub release with the binaries +
 checksums, and pushes `ghcr.io/treyhuffine/beamd:0.0.1` + `:latest`.
 Publish the draft from the GitHub Releases UI when you're happy with it.
 
+**Publish it last, once npm serves the new `@beamd/cli`.** GitHub's latest release
+is what the update notice, `beamd upgrade` and `install.sh` go by. If it's ahead of
+npm, people are told about a version they can't get yet.
+
 > Inspect before publishing: `make npm-build VERSION=0.0.1` builds the
 > packages into `npm/build/` without publishing. `cd npm/build/beamd &&
 > npm publish --dry-run` shows exactly what would ship.

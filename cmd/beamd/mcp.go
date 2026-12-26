@@ -19,6 +19,12 @@ func mcpCmd(args []string) {
 
 	rc := resolveContext(cf)
 	srv := mcp.New(os.Stdin, os.Stdout, "beamd", Version)
+	srv.UpdateNotice = func(latest string) string {
+		if notice := updateNotice(latest); notice != "" {
+			return "Beamd " + notice
+		}
+		return ""
+	}
 	if rc.loginServer == "" {
 		rc.mustAuth()
 	}

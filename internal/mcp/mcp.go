@@ -47,7 +47,10 @@ type Server struct {
 	// goes to the agent, which is how it learns that a person has to approve
 	// this computer, and the next call tries again.
 	Connect func() (*Session, error)
-	session *Session
+	// UpdateNotice returns what to tell the agent when latest is a newer beamd
+	// than this one, or "".
+	UpdateNotice func(latest string) string
+	session      *Session
 }
 
 // Session is the background agent the tools work through, and who it acts as.
@@ -206,6 +209,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
+		if s.UpdateNotice != nil {
+			if notice := s.UpdateNotice(resp.LatestVersion); notice != "" {
+				return toolText(resp.URL, notice), nil
+			}
+		}
 		return toolText(resp.URL), nil
 
 	case "remove_tunnel":
@@ -249,12 +257,12 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 	}
 }
 
-func toolText(text string) map[string]any {
-	return map[string]any{
-		"content": []map[string]any{
-			{"type": "text", "text": text},
-		},
+func toolText(texts ...string) map[string]any {
+	content := make([]map[string]any, len(texts))
+	for i, text := range texts {
+		content[i] = map[string]any{"type": "text", "text": text}
 	}
+	return map[string]any{"content": content}
 }
 
 func toolError(msg string) map[string]any {

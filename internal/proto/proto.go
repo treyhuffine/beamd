@@ -74,6 +74,9 @@ type Registered struct {
 	Type string `json:"type"` // "registered"
 	Name string `json:"name"`
 	URL  string `json:"url"`
+	// LatestVersion is the newest beamd the edge knows of, so a client can tell
+	// its user about an update. "" when the edge doesn't say.
+	LatestVersion string `json:"latest_version,omitempty"`
 }
 
 type Unregister struct {

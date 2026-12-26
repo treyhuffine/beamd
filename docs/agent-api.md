@@ -59,9 +59,13 @@ Response `200`:
   "name": "api",
   "port": 3000,
   "slug": "turing",
-  "baseDomain": "tunnel.dynami.sm"
+  "baseDomain": "tunnel.dynami.sm",
+  "latestVersion": "0.0.16"
 }
 ```
+`latestVersion` is the newest version of beamd the edge knows of. Edges that don't
+send one leave it out.
+
 Errors: `400` (bad JSON / port out of range), `502` (edge rejected the
 register, e.g. `name_taken` or `over_limit`, or access to the workspace ended).
 See the error shape below.
@@ -99,7 +103,8 @@ Response `200`:
 ```json
 {
   "status": "ok",
-  "version": "0.0.14",
+  "version": "0.0.16",
+  "latestVersion": "0.0.16",
   "slug": "turing",
   "healthy": true,
   "transport": "quic",
@@ -110,7 +115,8 @@ Response `200`:
 ```
 
 `version` is the agent's own, which stays the old one after an update until
-`beamd reload`. Agents before 0.0.14 leave it out. `transport` is omitted while
+`beamd reload`, which `beamd upgrade` does for you. Agents before 0.0.14 leave it
+out. `latestVersion` is the newest version the edge knows of. `transport` is omitted while
 disconnected. `configuredTransport` is always
 `auto`, `quic`, or `tcp`. `fallbackCount` and `reconnectCount` are monotonic
 for the current agent process. When present, `lastFallbackReason` is one of

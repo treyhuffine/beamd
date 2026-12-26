@@ -81,6 +81,8 @@ type openResult struct {
 	Port       int    `json:"port"`
 	Slug       string `json:"slug"`
 	BaseDomain string `json:"baseDomain"`
+
+	Update *updateInfo `json:"update,omitempty"` // set when a newer beamd is out
 }
 
 func openCmd(args []string) {
@@ -147,7 +149,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, port int, label strin
 	held := holdTunnel(tc.AgentSocket, c, label, url, port)
 
 	if jsonOut {
-		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
+		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
 	} else {
 		fmt.Printf("%s  →  http://localhost:%d\n\ntunnel live, press Ctrl-C to stop\n", url, port)
 		if out, err := os.Stdout.Stat(); err == nil && out.Mode()&os.ModeCharDevice == 0 {
@@ -155,6 +157,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, port int, label strin
 			// own task and then finds the link gone.
 			fmt.Fprintln(os.Stderr, "\nbeamd: this link closes when this command ends. To keep it open, run the same command with -d.")
 		}
+		mentionUpdate(c.LatestVersion())
 	}
 
 	go func() { reportApp(checkApp(port, hostOf(url))) }()
@@ -221,9 +224,10 @@ func openDetached(tc *tunnelContext, port int, label string, jsonOut, insecure b
 		os.Exit(1)
 	}
 	if jsonOut {
-		printOpenResult(openResult{URL: resp.URL, Name: resp.Name, Port: resp.Port, Slug: resp.Slug, BaseDomain: resp.BaseDomain})
+		printOpenResult(openResult{URL: resp.URL, Name: resp.Name, Port: resp.Port, Slug: resp.Slug, BaseDomain: resp.BaseDomain, Update: updateTo(resp.LatestVersion)})
 	} else {
 		fmt.Println(resp.URL)
+		mentionUpdate(resp.LatestVersion)
 	}
 	reportApp(checkApp(port, hostOf(resp.URL)))
 }
@@ -498,9 +502,10 @@ func runCmd(args []string) {
 	held := holdTunnel(ctx.AgentSocket, c, label, url, port)
 
 	if *jsonOut {
-		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain()})
+		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
 	} else {
 		fmt.Printf("%s  →  http://localhost:%d  (running: %s)\n\ntunnel live, press Ctrl-C to stop\n", url, port, strings.Join(cmdArgs, " "))
+		mentionUpdate(c.LatestVersion())
 	}
 
 	// Block until the command exits on its own or someone runs `beamd close`
@@ -688,6 +693,7 @@ func statusCmd(args []string) {
 	if rc.Project != nil {
 		services = rc.Project.Services
 	}
+	latest := healthString(health, func(h *daemon.HealthzResponse) string { return h.LatestVersion })
 	if *jsonOut {
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
 			AgentRunning        bool           `json:"agentRunning"`
@@ -706,6 +712,7 @@ func statusCmd(args []string) {
 			AccessProblem       string         `json:"accessProblem,omitempty"`
 			ProjectFile         string         `json:"projectFile,omitempty"`
 			Services            map[string]int `json:"services,omitempty"`
+			Update              *updateInfo    `json:"update,omitempty"`
 		}{
 			AgentRunning:        running,
 			AgentVersion:        healthString(health, func(h *daemon.HealthzResponse) string { return h.Version }),
@@ -723,6 +730,7 @@ func statusCmd(args []string) {
 			AccessProblem:       healthString(health, func(h *daemon.HealthzResponse) string { return h.AccessProblem }),
 			ProjectFile:         projectFileLocation(rc),
 			Services:            services,
+			Update:              updateTo(latest),
 		})
 		return
 	}
@@ -749,6 +757,9 @@ func statusCmd(args []string) {
 	}
 	if health != nil && rc.keepsTunnels() && health.Version != Version {
 		fmt.Printf("         %s\n", olderAgent(health.Version))
+	}
+	if u := updateTo(latest); u != nil {
+		fmt.Printf("update:  %s\n", u)
 	}
 	if slug != "" {
 		fmt.Printf("slug:    %s\n", slug)

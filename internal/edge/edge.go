@@ -128,6 +128,9 @@ type Edge struct {
 	// so a tunnel registers under all of them. nil in self-host mode.
 	hostnames *hostnamesClient
 
+	// newest is the newest published version, once a releases_url gave it.
+	newest atomic.Pointer[string]
+
 	// openRequests counts the requests a restart waits for.
 	openRequests atomic.Int64
 	// returning holds visitors for links that were open before a restart.
@@ -507,6 +510,10 @@ func (e *Edge) Serve() error {
 		defer e.backgroundWG.Done()
 		e.flushTrafficPeriodically()
 	}()
+
+	if e.cfg.ReleasesURL != "" {
+		go e.watchReleases()
+	}
 
 	results := make(chan error, 2)
 	go e.acceptTCP(ln, tlsCfg, results)
@@ -1355,7 +1362,7 @@ func (e *Edge) handleControlMsg(sess *Session, typ string, line []byte) {
 			sess.send(perr)
 			return
 		}
-		sess.send(&proto.Registered{Type: proto.TypeRegistered, Name: name, URL: url})
+		sess.send(&proto.Registered{Type: proto.TypeRegistered, Name: name, URL: url, LatestVersion: e.latestVersion()})
 
 	case proto.TypeUnregister:
 		var msg proto.Unregister

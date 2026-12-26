@@ -67,6 +67,8 @@ func main() {
 		checkCmd(os.Args[2:])
 	case "reload":
 		reloadCmd(os.Args[2:])
+	case "upgrade":
+		upgradeCmd(os.Args[2:])
 	case "open":
 		openCmd(os.Args[2:])
 	case "close":
@@ -140,6 +142,8 @@ running your own edge:
   add-developer   issue a token for a slug, set up its DNS and certificate
   provision-dev   the DNS and certificate part of add-developer alone
 
+beamd itself:
+  upgrade         get the newest version; background links come back (--check: only look)
   version         print the version
 
 Commands that open or manage links accept --server <edge> and --scope <org>.
