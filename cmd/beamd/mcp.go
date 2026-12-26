@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/dynamismlabs/beamd/internal/mcp"
 )
@@ -24,24 +25,30 @@ func mcpCmd(args []string) {
 	// The server starts without a login too. The first tool call then hands the
 	// agent the link that gets this computer approved, and a later one goes on.
 	srv.Connect = func() (*mcp.Session, error) {
-		if rc.loginServer != "" && rc.Client == nil {
+		if rc.Client == nil {
+			rc = resolveContext(cf) // someone may have logged in since
+		}
+		if rc.Client == nil {
+			if rc.loginServer == "" {
+				return nil, errors.New(rc.authErr)
+			}
 			acct, prompt, err := approve(rc.loginServer, false, "open your link")
 			if err != nil {
 				return nil, err
 			}
 			if acct == nil {
-				return nil, errors.New(prompt)
+				return nil, errors.New(strings.Replace(prompt, "run this same command again", "call this tool again", 1))
 			}
 			if _, err := addAccount(acct); err != nil {
 				return nil, err
 			}
 			rc.use(acct)
 		}
-		return &mcp.Session{
-			LC:      ensureAgent(rc, rc.Client.InsecureSkipVerify),
-			Account: rc.Server,
-			Scope:   rc.Scope,
-		}, nil
+		lc, err := connectAgent(rc, rc.Client.InsecureSkipVerify)
+		if err != nil {
+			return nil, err
+		}
+		return &mcp.Session{LC: lc, Account: rc.Server, Scope: rc.Scope}, nil
 	}
 	if err := srv.Run(context.Background()); err != nil && err != io.EOF {
 		fmt.Fprintln(os.Stderr, "mcp:", err)

@@ -53,10 +53,12 @@ and secure.
 broad-and-durable (the classic-PAT footgun), never narrow-and-interactive (the
 per-org-login annoyance).
 
-The CLI exposes exactly **one** interactive login flow — device-code (press
-enter, approve in the browser). The *variety* of auth methods (Google, GitHub,
+The CLI exposes exactly **one** interactive login flow — device-code (the link opens
+in the browser, you approve). `beamd open` and `beamd run` start it by themselves on
+a computer without a login, and `beamd mcp` on its first tool call. The *variety* of auth methods (Google, GitHub,
 magic-link, SSO, MFA) lives in the browser, not the terminal — so the CLI never
-touches a password. Headless contexts (no browser) use an **API key**:
+touches a password. A coding agent prints the link for
+a person to approve on any device. Contexts with no person use an **API key**:
 `beamd login --token <key>` or straight into a `--config` file.
 
 ## Where a tunnel lands — resolution
@@ -169,8 +171,8 @@ shape either way.
 
 The host the CLI **logs in against** is not necessarily the host tunnels **flow
 through**. The published CLI bakes in a single **control plane** (your
-dashboard/api domain, set at build via `-X main.DefaultHost=…`); a bare `beamd
-login` targets it. The device-code response then returns the **edge** this
+dashboard/api domain, set at build via `-X main.DefaultHost=…`); a login without
+`--server` targets it. The device-code response then returns the **edge** this
 account uses, and the CLI keys the account by *that*. Why the split:
 
 - **Free and paid tunnels live on different registrable domains** — free-tier

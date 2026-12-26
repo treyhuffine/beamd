@@ -187,12 +187,31 @@ Writes `turing.beam.example.com` + `*.turing.beam.example.com` and pre-warms
 
 ## Quickstart (developer)
 
+On the hosted service, one command is the whole setup:
+
+```
+npx @beamd/cli open 3000
+# → https://3000-acme.beamd.run
+```
+
+The first time, a page opens in your browser where you approve the computer and,
+if you're new, create your account. Then the link is live. Over SSH, open the
+printed link on any device. A coding agent gets the link to pass on to you, and
+runs the same command again once you've approved it.
+
+On your own edge, log in with the token from your operator:
+
 ```
 beamd login --server beam.example.com --token <token-from-operator>
 beamd open 3001 --as api
 # → https://api.beam.example.com
 #   (runs in the foreground; Ctrl-C to stop — like ngrok)
 ```
+
+Your app works on its default address. The client reaches it on `127.0.0.1` or
+`::1`, so a dev server on `localhost` needs no `--host` flag. While nothing answers
+on the port, `beamd open` says so, and a visitor with a browser sees a page that
+says the app isn't running instead of a bare error.
 
 By default `open` runs in the **foreground** and holds the tunnel until you
 press Ctrl-C, close the terminal or stop the command any other way.
@@ -263,16 +282,16 @@ Stay logged into several edges at once; each is an **account**, keyed by its
 server (the kubectl / `gh auth` model):
 
 ```
-beamd login                     # hosted: opens a browser; edge + orgs assigned automatically
+beamd login                     # hosted: approve in your browser; edge + orgs assigned automatically
 beamd login --server acme.com   --token <T>   # self-host / OSS: pass the edge + token
 beamd accounts                  # list them; * marks the current
 beamd open 3001 --server acme.com   # one-off override (any command takes --server)
 beamd logout --server acme.com  # remove one
 ```
 
-On the **hosted** service a bare `beamd login` does browser login and the edge
-is assigned for you — `--server` is the **self-host opt-out**. (This repo's OSS
-binary has no built-in service, so it always takes `--server`.) The first
+On the **hosted** service, `beamd open` and `beamd run` log you in on the way when
+the computer has no login. A bare `beamd login` does the same without opening a
+link. The edge is assigned for you — `--server` is the **self-host opt-out**. The first
 account becomes current; `BEAMD_SERVER=<edge>` overrides per-shell.
 
 ### Scope (org) — one login, many orgs
@@ -361,11 +380,14 @@ the agent gets four tools:
 - `list_tunnels()`  (= `beamd list`)
 - `whoami()`  (= `beamd whoami`)
 
+The server starts without a login. The first tool call on a new computer returns a
+link for a person to approve, and the agent calls the tool again afterwards.
+
 ### Agent skill
 
 For agents that load skills (Claude Code, Cursor, Codex, …), install the
-Beamd skill. It teaches the CLI workflow: check the login, open a tunnel with
-`--json`, hand back the URL, target a team workspace, and clean up.
+Beamd skill. It teaches the CLI workflow: open a tunnel with `--json`, pass on
+the approval link the first time, hand back the URL, target a team workspace, and clean up.
 
 ```
 npx skills add treyhuffine/beamd

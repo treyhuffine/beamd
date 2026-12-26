@@ -62,8 +62,8 @@ isolates you — and if you do rotate creds in this file, run `beamd reload
 `insecure_skip_verify` against a real edge; the cert is verified by default so
 the token only rides a trusted connection.)
 
-(Interactive users instead run `beamd login`, which saves an *account* keyed
-by server under `~/.beamd/accounts/`. Automation should prefer `--config` and
+(Interactive users approve the computer in a browser instead, with `beamd login`
+or on their first `beamd open`, which saves an *account* keyed by server under `~/.beamd/accounts/`. Automation should prefer `--config` and
 stay out of that store — and skip scope selection: an API key's scope is fixed,
 so `--scope` and `beamd default` don't apply to you.) By default tunnels live
 at `<name>.<base_domain>`. If the

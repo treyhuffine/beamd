@@ -839,23 +839,32 @@ func agentName(agentSocket string) string {
 // ensureAgent makes sure the account's background agent (the long-lived worker
 // that holds the detached tunnels) is running and returns a client to it.
 func ensureAgent(tc *tunnelContext, insecure bool) *daemon.LocalClient {
-	if daemon.IsRunning(tc.AgentSocket) {
-		return daemon.NewLocalClient(tc.AgentSocket)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := startAgent(ctx, tc, insecure); err != nil {
-		fmt.Fprintln(os.Stderr, "agent not available:", err)
-		// The spawned agent logs its actual failure (bad token, unreachable
-		// edge, …) to agent.log and exits; without this the user only ever
-		// sees "did not start within 5s" and debugs the wrong layer.
-		if tail := agentLogTail(3); tail != "" {
-			fmt.Fprintln(os.Stderr, "recent agent log:")
-			fmt.Fprintln(os.Stderr, tail)
-		}
+	lc, err := connectAgent(tc, insecure)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	return daemon.NewLocalClient(tc.AgentSocket)
+	return lc
+}
+
+// connectAgent is ensureAgent for the MCP server, which has to stay up and tell
+// its client what went wrong.
+func connectAgent(tc *tunnelContext, insecure bool) (*daemon.LocalClient, error) {
+	if !daemon.IsRunning(tc.AgentSocket) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := startAgent(ctx, tc, insecure); err != nil {
+			err = fmt.Errorf("agent not available: %w", err)
+			// The spawned agent logs its actual failure (bad token, unreachable
+			// edge, …) to agent.log and exits; without this the user only ever
+			// sees "did not start within 5s" and debugs the wrong layer.
+			if tail := agentLogTail(3); tail != "" {
+				err = fmt.Errorf("%w\nrecent agent log:\n%s", err, tail)
+			}
+			return nil, err
+		}
+	}
+	return daemon.NewLocalClient(tc.AgentSocket), nil
 }
 
 func startAgent(ctx context.Context, tc *tunnelContext, insecure bool) error {

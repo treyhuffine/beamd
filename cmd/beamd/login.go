@@ -221,10 +221,10 @@ func startLogin(ctx context.Context, server string, insecure bool) (*devicecode.
 	hc := loginClient(insecure)
 	disc, err := devicecode.Discover(ctx, hc, server)
 	if err != nil {
-		return nil, fmt.Errorf("discovery failed: %w\n  → pass --token <T> instead, or --insecure if the server's apex cert is self-signed", err)
+		return nil, fmt.Errorf("discovery failed: %w\n  → log in with a token instead: %s login --server %s --token <T>\n  → or add --insecure if the server's certificate is self-signed", err, self(), server)
 	}
 	if disc == nil {
-		return nil, errors.New("this server does not advertise device-code login.\n  → pass --token <T> instead (your operator can issue one with `beamd add-developer`)")
+		return nil, fmt.Errorf("this server does not advertise device-code login.\n  → log in with a token instead: %s login --server %s --token <T>\n  → your operator can issue one with `beamd add-developer`", self(), server)
 	}
 	p, err := devicecode.Start(ctx, hc, disc)
 	if err != nil {
