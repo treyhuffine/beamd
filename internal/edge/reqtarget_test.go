@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A request event must record what the client sent WITHOUT ever placing a raw
@@ -42,5 +43,26 @@ func TestRequestTargetKeepsControlBytesEncoded(t *testing.T) {
 				t.Errorf("requestTarget(%q) = %q holds a raw control byte at %d", tc.target, got, i)
 			}
 		})
+	}
+}
+
+// A page sends its own full URL as the Referer of every image and script it
+// loads, so the query string dropped from the path has to be dropped here too.
+func TestRequestLogDropsTheRefererQuery(t *testing.T) {
+	e := &Edge{capReferer: true}
+	cases := map[string]string{
+		"https://web-acme.beamd.run/reset?token=secret": "https://web-acme.beamd.run/reset",
+		"https://web-acme.beamd.run/?q=a?b":             "https://web-acme.beamd.run/",
+		"https://web-acme.beamd.run/docs#token=secret":  "https://web-acme.beamd.run/docs",
+		"https://web-acme.beamd.run/docs":               "https://web-acme.beamd.run/docs",
+		"":                                              "",
+	}
+	for ref, want := range cases {
+		r := httptest.NewRequest(http.MethodGet, "/app.js", nil)
+		r.Header.Set("Referer", ref)
+		m := e.metaFor("web-acme.beamd.run", "acme", "tcp", r.Method, requestTarget(r), r.RemoteAddr, r.UserAgent(), r.Referer(), time.Now())
+		if m.referer != want {
+			t.Errorf("referer %q logged as %q, want %q", ref, m.referer, want)
+		}
 	}
 }
