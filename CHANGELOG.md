@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-26
+
 ### Added
 
 - **`beamd upgrade` gets the newest version**, the way this copy was installed: with
