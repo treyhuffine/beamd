@@ -11,39 +11,38 @@ import (
 
 func TestResolveLabel(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "myapp")
-	ctx := &tunnelContext{Cwd: dir, Global: &config.Global{}}
-
-	// --as (literal) wins over everything.
-	if l, err := resolveLabel("web-api", "dir", ctx, 3000); err != nil || l != "web-api" {
-		t.Errorf("--as: got %q, %v", l, err)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// --from dir derives from cwd basename.
-	if l, err := resolveLabel("", "dir", ctx, 3000); err != nil || l != "myapp" {
-		t.Errorf("--from dir: got %q, %v", l, err)
+	fromDir := config.NamingDefaults{From: "dir"}
+	for name, tc := range map[string]struct {
+		as, from string
+		project  *config.Project
+		defaults config.NamingDefaults
+		cwd      string
+		want     string
+		spare    string
+	}{
+		"--as wins over everything": {as: "web-api", from: "dir", project: &config.Project{Name: "proj"}, want: "web-api"},
+		"--from":                    {from: "port", project: &config.Project{Name: "proj"}, want: "3000"},
+		"beamd.yaml name":           {project: &config.Project{Name: "proj"}, defaults: fromDir, want: "proj"},
+		"beamd.yaml from":           {project: &config.Project{From: "port"}, defaults: fromDir, want: "3000"},
+		"global from":               {defaults: config.NamingDefaults{From: "port"}, want: "3000"},
+		"the project":               {want: "myapp", spare: "myapp-3000"},
+		"no project":                {cwd: os.TempDir(), want: "3000"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := &tunnelContext{Cwd: dir, Project: tc.project, Global: &config.Global{Defaults: tc.defaults}}
+			if tc.cwd != "" {
+				ctx.Cwd = tc.cwd
+			}
+			label, spare, err := resolveLabel(tc.as, tc.from, ctx, 3000)
+			if err != nil || label != tc.want || spare != tc.spare {
+				t.Errorf("got %q, %q, %v, want %q, %q", label, spare, err, tc.want, tc.spare)
+			}
+		})
 	}
-	// beamd.yaml name: literal.
-	ctx.Project = &config.Project{Name: "proj"}
-	if l, err := resolveLabel("", "", ctx, 3000); err != nil || l != "proj" {
-		t.Errorf("beamd.yaml name: got %q, %v", l, err)
-	}
-	// beamd.yaml from: derive.
-	ctx.Project = &config.Project{From: "dir"}
-	if l, err := resolveLabel("", "", ctx, 3000); err != nil || l != "myapp" {
-		t.Errorf("beamd.yaml from: got %q, %v", l, err)
-	}
-	// global default from: port.
-	ctx.Project = nil
-	ctx.Global = &config.Global{Defaults: config.NamingDefaults{From: "port"}}
-	if l, err := resolveLabel("", "", ctx, 3000); err != nil || l != "3000" {
-		t.Errorf("global from: got %q, %v", l, err)
-	}
-	// Nothing set → port.
-	ctx.Global = &config.Global{}
-	if l, err := resolveLabel("", "", ctx, 8080); err != nil || l != "8080" {
-		t.Errorf("default: got %q, %v", l, err)
-	}
-	// Invalid --as errors.
-	if _, err := resolveLabel("Bad_Name", "", ctx, 3000); err == nil {
+	if _, _, err := resolveLabel("Bad_Name", "", &tunnelContext{Cwd: dir}, 3000); err == nil {
 		t.Error("invalid --as should error")
 	}
 }

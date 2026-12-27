@@ -89,6 +89,11 @@ type Options struct {
 	// client keeps trying in between, but slowly.
 	OnAccessChange func(problem string)
 
+	// OnVisit, if set, is called for each request that comes in, once the app
+	// starts to answer. Parts of a page that loaded fine are left out. It runs on
+	// the request's own goroutine, so it has to be quick.
+	OnVisit func(Visit)
+
 	// Version is this program's version, for the edge's log.
 	Version string
 
@@ -1465,9 +1470,12 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 		return
 	}
 
+	watch := newWatcher(name, c.opts.OnVisit)
 	backend, err := DialApp(backendDialTimeout, port)
 	if err != nil {
 		slog.Warn("stream: dial backend", "name", name, "err", err.Error())
+		_ = stream.SetReadDeadline(time.Now().Add(time.Second))
+		watch.noApp(br)
 		stream.Abort(tunnel.StreamCanceled)
 		return
 	}
@@ -1479,7 +1487,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 	}
 	results := make(chan copyResult, 2)
 	go func() {
-		_, copyErr := io.Copy(backend, br)
+		copyErr := watch.copyRequest(backend, br)
 		if copyErr == nil {
 			if closer, ok := backend.(interface{ CloseWrite() error }); ok {
 				copyErr = closer.CloseWrite()
@@ -1488,7 +1496,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 		results <- copyResult{direction: "request", err: copyErr}
 	}()
 	go func() {
-		_, copyErr := io.Copy(stream, backend)
+		copyErr := watch.copyResponse(stream, backend)
 		if copyErr == nil {
 			copyErr = stream.CloseWrite()
 		}

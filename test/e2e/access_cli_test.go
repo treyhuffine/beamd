@@ -27,7 +27,7 @@ func TestCLI_ExplainsEndedAccess(t *testing.T) {
 	port := strconv.Itoa(startDummyApp(t, "web"))
 
 	foreground := startCLI(t, env, beamd, "open", port, "--as", "fg", "--config", cfg)
-	foreground.waitFor("tunnel live")
+	foreground.waitFor("Your link is live")
 	if _, stderr, code := runBeamd(t, env, beamd, "open", port, "--as", "bg", "-d", "--config", cfg); code != 0 {
 		t.Fatalf("open -d: %s", stderr)
 	}

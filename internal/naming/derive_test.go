@@ -1,6 +1,7 @@
 package naming
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,45 @@ func mustGit(t *testing.T, dir string, args ...string) {
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestProjectLabel(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "ada")
+	t.Setenv("HOME", home)
+	repo := filepath.Join(home, "code", "My Shop")
+	for _, dir := range []string{filepath.Join(repo, "apps", "web"), filepath.Join(home, "notes")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "first")
+	git("worktree", "add", "-q", filepath.Join(home, "code", "shop-checkout"), "-b", "checkout")
+
+	for dir, want := range map[string]string{
+		repo:                               "my-shop",
+		filepath.Join(repo, "apps", "web"): "my-shop",
+		filepath.Join(home, "code", "shop-checkout"): "shop-checkout",
+		filepath.Join(home, "notes"):                 "notes",
+		home:                                         "",
+		os.TempDir():                                 "",
+		"/":                                          "",
+	} {
+		if got := ProjectLabel(dir); got != want {
+			t.Errorf("ProjectLabel(%q) = %q, want %q", dir, got, want)
+		}
+	}
+	long := filepath.Join(home, strings.Repeat("long-", 20))
+	if got := ProjectLabel(long); len(got) > projectLabelMax || ValidateLabel(got) != nil {
+		t.Errorf("a long folder gave %q", got)
 	}
 }

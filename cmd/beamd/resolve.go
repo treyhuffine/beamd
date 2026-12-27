@@ -239,45 +239,57 @@ func (ctx *tunnelContext) mustAuth() *config.Client {
 }
 
 // resolveLabel applies the naming ladder (§2): --as / --from → beamd.yaml
-// name:/from: → global defaults → port. Returns a concrete, validated label
-// (never empty; defaults to the port number).
-func resolveLabel(asFlag, fromFlag string, ctx *tunnelContext, port int) (string, error) {
+// name:/from: → global defaults → the project's folder → the port. It returns a
+// concrete, validated label. A name nobody chose also comes with a spare, for
+// when another app of the same project has the first one.
+func resolveLabel(asFlag, fromFlag string, ctx *tunnelContext, port int) (label, spare string, err error) {
 	// Explicit flags win; --as (literal) beats --from (derive).
 	if asFlag != "" {
-		if err := naming.ValidateLabel(asFlag); err != nil {
-			return "", fmt.Errorf("--as %q: %w", asFlag, err)
-		}
-		return asFlag, nil
+		return literalLabel(asFlag, fmt.Sprintf("--as %q", asFlag))
 	}
 	if fromFlag != "" {
-		return naming.DeriveLabel(fromFlag, port, ctx.Cwd)
+		label, err = naming.DeriveLabel(fromFlag, port, ctx.Cwd)
+		return label, "", err
 	}
 	// Project beamd.yaml: literal name beats a derive source.
 	if ctx.Project != nil {
 		if ctx.Project.Name != "" {
-			if err := naming.ValidateLabel(ctx.Project.Name); err != nil {
-				return "", fmt.Errorf("beamd.yaml name %q: %w", ctx.Project.Name, err)
-			}
-			return ctx.Project.Name, nil
+			return literalLabel(ctx.Project.Name, fmt.Sprintf("beamd.yaml name %q", ctx.Project.Name))
 		}
 		if ctx.Project.From != "" {
-			return naming.DeriveLabel(ctx.Project.From, port, ctx.Cwd)
+			label, err = naming.DeriveLabel(ctx.Project.From, port, ctx.Cwd)
+			return label, "", err
 		}
 	}
 	// Global defaults.
 	if ctx.Global != nil {
 		if ctx.Global.Defaults.Name != "" {
-			if err := naming.ValidateLabel(ctx.Global.Defaults.Name); err != nil {
-				return "", fmt.Errorf("global default name %q: %w", ctx.Global.Defaults.Name, err)
-			}
-			return ctx.Global.Defaults.Name, nil
+			return literalLabel(ctx.Global.Defaults.Name, fmt.Sprintf("global default name %q", ctx.Global.Defaults.Name))
 		}
 		if ctx.Global.Defaults.From != "" {
-			return naming.DeriveLabel(ctx.Global.Defaults.From, port, ctx.Cwd)
+			label, err = naming.DeriveLabel(ctx.Global.Defaults.From, port, ctx.Cwd)
+			return label, "", err
 		}
 	}
-	// Built-in default: the port number.
-	return naming.LabelFromPort(port), nil
+	label, spare = defaultLabel(ctx.Cwd, port)
+	return label, spare, nil
+}
+
+func literalLabel(name, from string) (label, spare string, err error) {
+	if err := naming.ValidateLabel(name); err != nil {
+		return "", "", fmt.Errorf("%s: %w", from, err)
+	}
+	return name, "", nil
+}
+
+// defaultLabel is the name of a link nobody named: the project, or the project
+// and the port for a second app in it.
+func defaultLabel(dir string, port int) (label, spare string) {
+	project := naming.ProjectLabel(dir)
+	if project == "" {
+		return naming.LabelFromPort(port), ""
+	}
+	return project, project + "-" + naming.LabelFromPort(port)
 }
 
 // resolveOpenTarget maps an `open` argument to a concrete local port plus a

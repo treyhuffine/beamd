@@ -5,6 +5,31 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`beamd open` shows visits as they come in**: the time, method, status, how long
+  the app took and the path, without the part after `?`. Scripts, styles, images and
+  fonts that loaded fine are left out. `--quiet` turns it off. It only happens in a
+  terminal, never with `--json`.
+- **`beamd logs [name]`** shows the last 200 visits to links in the background or in
+  another terminal. `-f` keeps watching and `--json` prints one object per line. The
+  agent's local API has them at `GET /visits`. They are kept in memory only.
+- `beamd open`, `run` and `login` take `--code`, a one-time code from the website that
+  logs the computer in without a second approval. A code that was used or is too old
+  leads to the usual approval.
+- `beamd close` takes a port as well as a name.
+- A hosted edge tells its control plane which links a workspace has open, at
+  `/internal/open-links` on its own domain and with their shared secret.
+
+### Changed
+
+- **Links are named after your project instead of the port**: the top folder of its
+  git repository, or the folder you're in. A second app in the same project gets the
+  port added, as in `my-app-3001`. Outside a project the name is still the port. A
+  background link that has its port as its name keeps it. `defaults: {from: port}` in
+  `~/.beamd/config` brings the old names back.
+- `beamd open` says that `-d` keeps the link open in the background.
+
 ## [0.0.16] - 2026-12-26
 
 ### Added

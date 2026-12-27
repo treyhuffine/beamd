@@ -87,11 +87,11 @@ flat edge, or `*.<slug>.beam.example.com` per developer when you namespace.
 (`beamd open`). Pick whichever install fits:
 
 ```
-# npm (no Go toolchain needed; great for bundling into a Node app)
-npm i -g @beamd/cli     # installs the `beamd` command; or ad-hoc: npx @beamd/cli <cmd>
-
-# Without Node (macOS and Linux)
+# macOS and Linux
 curl -fsSL https://www.beamd.ai/install.sh | sh
+
+# npm (Windows too, and for bundling into a Node app)
+npm i -g @beamd/cli     # or without installing: npx @beamd/cli <cmd>
 
 # Docker (for running the edge)
 docker pull ghcr.io/treyhuffine/beamd:latest
@@ -194,7 +194,7 @@ On the hosted service, one command is the whole setup:
 
 ```
 npx @beamd/cli open 3000
-# → https://3000-acme.beamd.run
+# → https://my-app-acme.beamd.run
 ```
 
 The first time, a page opens in your browser where you approve the computer and,
@@ -217,7 +217,9 @@ on the port, `beamd open` says so, and a visitor with a browser sees a page that
 says the app isn't running instead of a bare error.
 
 By default `open` runs in the **foreground** and holds the tunnel until you
-press Ctrl-C, close the terminal or stop the command any other way.
+press Ctrl-C, close the terminal or stop the command any other way. It prints
+each visit as it comes in, except for scripts, styles, images and fonts that
+loaded fine. `--quiet` turns that off.
 
 Add **`-d` / `--detach`** for a link that stays open until you run `beamd close
 <name>`. A background agent holds it, under systemd on Linux and launchd on
@@ -235,7 +237,8 @@ its links back with the same URLs. Your app has to be running for them to work.
 
 `beamd list` shows every tunnel your account has open on this computer, and
 `beamd close` closes any of them. For one in a terminal, that stops the command
-too. Both kinds survive network blips: the client reconnects and replays your
+too. `beamd logs [name]` shows the last 200 visits to them, and `-f` keeps watching.
+Visits are only kept in memory, without the part of an address after `?`. Both kinds survive network blips: the client reconnects and replays your
 registrations.
 
 A self-hosted/pasted-token account defaults to `tcp`. A hosted device-login
@@ -280,18 +283,21 @@ updates by itself. `npx @beamd/cli@latest` is always the newest version.
 
 ### Naming the tunnel
 
-The subdomain label defaults to the port number. Set it explicitly, or
-derive it from your project:
+A link is named after your project: the top folder of its git repository, or the
+folder you're in. A second app in the same project gets the port added
+(`my-app-3001`), and outside a project, as in your home folder, the name is the port.
+Set it explicitly, or derive it another way:
 
 ```
 beamd open 3001 --as api      # literal label  → api.<base>
-beamd open 3001 --from dir     # derive it      → <cwd-name>.<base>
+beamd open 3001 --from port    # derive it      → 3001.<base>
 ```
 
-`--from` sources: `port` (default), `dir` (folder name), `repo` (git repo
+`--from` sources: `port`, `dir` (folder name), `repo` (git repo
 name), `branch` (current git branch), `worktree` (`<branch>-<repo>` when in a
 linked git worktree on a non-`main`/`master` branch, else the repo name).
-`--as` (literal) wins if you pass both.
+`--as` (literal) wins if you pass both. To name every link after its port, put
+`defaults: {from: port}` in `~/.beamd/config`.
 
 ### Accounts — many edges, no logout churn
 
@@ -370,7 +376,7 @@ waits for it to listen, opens the tunnel, and tears everything (tunnel +
 process tree) down on exit:
 
 ```
-beamd run -- npm run dev       # name from beamd.yaml / --from / port
+beamd run -- npm run dev       # name from beamd.yaml / --from / the project
 beamd run api -- npm run dev    # explicit name
 ```
 

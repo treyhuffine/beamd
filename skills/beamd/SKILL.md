@@ -14,9 +14,9 @@ puts a plain-text message on stderr.
 ## 1. The first time on a computer
 
 `beamd version` tells you whether the CLI is installed. If it isn't, ask the user
-to run `npm install -g @beamd/cli`, or prefix commands with `npx @beamd/cli@latest`
-for a one-off. On a computer without Node, the command is
-`curl -fsSL https://www.beamd.ai/install.sh | sh`.
+to run `curl -fsSL https://www.beamd.ai/install.sh | sh` (macOS and Linux) or
+`npm install -g @beamd/cli`, or prefix commands with `npx @beamd/cli@latest` for a
+one-off.
 
 There is no separate login step. Open the tunnel as in section 2. On a computer
 nobody has approved, the command exits 2 and prints this on stderr:
@@ -39,6 +39,9 @@ When they've approved it, run this same command again.
   seconds before you stop it.
 - If it says to run `beamd login` instead, the CLI is an old version. Update it
   with `npm install -g @beamd/cli@latest`.
+- A command the user copied from the website can have `--code` with a one-time code.
+  Run it as it is: it logs the computer in without an approval. Each code works
+  once, and only for an hour.
 - `beamd check --json` returns `{"ok":true,...}` when the login works, without
   opening a tunnel.
 
@@ -76,7 +79,7 @@ beamd open 3000 --as web -d --json
 - Give the user the `url` field exactly as printed. Never build a Beamd URL
   yourself.
 - `--as` sets the subdomain label (one lowercase DNS label). It defaults to the
-  port. When several copies of a project run at once (worktrees, branches), use
+  project's folder, with the port added for a second app. When several copies of a project run at once (worktrees, branches), use
   `--from worktree` or `--from branch` so each gets its own URL.
 - If the repo has a `beamd.yaml` with `services:`, open a service by name:
   `beamd open api -d --json`.
@@ -117,6 +120,11 @@ beamd close web
 
 `healthy` describes the connection to the edge. A healthy tunnel can still
 lead to a stopped app.
+
+`beamd logs web --json` prints the last visits, one JSON object per line with `at`,
+`method`, `path`, `status` and `ms`. Use it to see if a webhook arrived or what a
+visitor's browser got back. It leaves out scripts, styles, images and fonts that
+loaded fine, and it needs 0.0.17.
 
 From 0.0.13 on, the list also has tunnels held by `beamd open` or `beamd run` in a
 terminal, with `"foreground": true`. Closing one of those stops its command, and

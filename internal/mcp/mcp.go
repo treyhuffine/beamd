@@ -50,7 +50,10 @@ type Server struct {
 	// UpdateNotice returns what to tell the agent when latest is a newer beamd
 	// than this one, or "".
 	UpdateNotice func(latest string) string
-	session      *Session
+	// DefaultName names a link the agent didn't name, with a spare for when that
+	// name is taken.
+	DefaultName func(port int) (name, spare string)
+	session     *Session
 }
 
 // Session is the background agent the tools work through, and who it acts as.
@@ -139,7 +142,7 @@ func tools() []map[string]any {
 					},
 					"name": map[string]any{
 						"type":        "string",
-						"description": "Optional subdomain label (RFC 1123). Defaults to the port number.",
+						"description": "Optional subdomain label (RFC 1123). Defaults to the name of the project's folder.",
 					},
 				},
 				"required": []string{"port"},
@@ -205,7 +208,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Port < 1 || a.Port > 65535 {
 			return toolError("port must be 1..65535"), nil
 		}
-		resp, err := lc.Open(ctx, a.Port, a.Name, scope)
+		name, spare := a.Name, ""
+		if name == "" && s.DefaultName != nil {
+			name, spare = s.DefaultName(a.Port)
+		}
+		resp, err := lc.OpenNamed(ctx, a.Port, name, spare, scope)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}

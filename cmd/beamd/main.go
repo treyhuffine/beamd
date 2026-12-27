@@ -77,6 +77,8 @@ func main() {
 		runCmd(os.Args[2:])
 	case "list":
 		listCmd(os.Args[2:])
+	case "logs":
+		logsCmd(os.Args[2:])
 	case "status":
 		statusCmd(os.Args[2:])
 	case "mcp":
@@ -119,7 +121,8 @@ links:
   open            give a local port a link until the command ends (-d: until you close it)
   run             run a command and give its port a link: run [name] -- <cmd...>
   list            list the links open on this computer
-  close           close a link by name
+  logs            show the visits to them: logs [name] [-f to keep watching]
+  close           close a link by name or port
   status          show the account, the background agent and the connection
 
 accounts:

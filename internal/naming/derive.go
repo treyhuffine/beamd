@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -20,7 +21,9 @@ var multiHyphen = regexp.MustCompile(`-{2,}`)
 // trimmed, and length-capped to 63 with a hash suffix (so two distinct
 // long names don't collide on a hard truncation). Returns "" if nothing
 // usable remains.
-func Sanitize(s string) string {
+func Sanitize(s string) string { return truncateLabel(clean(s), 63) }
+
+func clean(s string) string {
 	s = strings.ToLower(s)
 	var b strings.Builder
 	for _, r := range s {
@@ -31,15 +34,13 @@ func Sanitize(s string) string {
 		}
 	}
 	out := multiHyphen.ReplaceAllString(b.String(), "-")
-	out = strings.Trim(out, "-")
-	return truncateLabel(out)
+	return strings.Trim(out, "-")
 }
 
-// truncateLabel caps a label at 63 chars (the RFC 1123 limit). When it has
-// to cut, it appends "-" + the first 6 hex chars of the SHA-256 of the full
-// input so long-but-distinct names stay distinct (pattern from portless).
-func truncateLabel(s string) string {
-	const max = 63
+// truncateLabel caps a label at max chars. When it has to cut, it appends "-" +
+// the first 6 hex chars of the SHA-256 of the full input so long-but-distinct
+// names stay distinct (pattern from portless).
+func truncateLabel(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
@@ -90,6 +91,35 @@ func DeriveLabel(source string, port int, dir string) (string, error) {
 		return "", fmt.Errorf("--from %s: derived label %q is invalid: %w", source, label, err)
 	}
 	return label, nil
+}
+
+// projectLabelMax leaves room for the organization, which shares one 63-character
+// DNS label with the name on the hosted service.
+const projectLabelMax = 30
+
+// ProjectLabel names a link after the project someone is working in: the top
+// folder of the git repository around dir, or dir itself outside one. A linked
+// worktree has its own folder, so it gets its own name. It returns "" for a
+// folder that isn't a project: the home folder, a temporary folder or /.
+func ProjectLabel(dir string) string {
+	if top, err := gitOutput(dir, "rev-parse", "--show-toplevel"); err == nil {
+		dir = top
+	}
+	dir = realPath(dir)
+	home, _ := os.UserHomeDir()
+	for _, other := range []string{home, os.TempDir(), "/tmp"} {
+		if other != "" && dir == realPath(other) {
+			return ""
+		}
+	}
+	return truncateLabel(clean(filepath.Base(dir)), projectLabelMax)
+}
+
+func realPath(p string) string {
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		p = real
+	}
+	return absClean(p)
 }
 
 // branchLabel returns the sanitized current branch. Uses symbolic-ref so it

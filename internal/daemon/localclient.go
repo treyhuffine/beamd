@@ -4,13 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/dynamismlabs/beamd/internal/client"
+	"github.com/dynamismlabs/beamd/internal/naming"
+	"github.com/dynamismlabs/beamd/internal/proto"
 )
 
 // LocalClient is an HTTP client over a unix domain socket — the
@@ -77,6 +84,51 @@ func (c *LocalClient) Open(ctx context.Context, port int, name, scope string) (*
 	return &out, nil
 }
 
+// OpenNamed is Open for a name nobody chose. If another app on this computer or
+// in the organization has it, the link gets the spare name instead. A port that
+// already has its link keeps that one, under its old default name too.
+func (c *LocalClient) OpenNamed(ctx context.Context, port int, name, spare, scope string) (*OpenResponse, error) {
+	if spare == "" {
+		return c.Open(ctx, port, name, scope)
+	}
+	items, err := c.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	taken := false
+	for _, it := range items {
+		if it.Port == port && (it.Name == name || it.Name == spare || it.Name == naming.LabelFromPort(port)) {
+			return c.Open(ctx, port, it.Name, scope)
+		}
+		// The project's app may have moved to another port. Its link moves along.
+		taken = taken || (it.Name == name && AppAnswers(it.Port))
+	}
+	if taken {
+		return c.Open(ctx, port, spare, scope)
+	}
+	resp, err := c.Open(ctx, port, name, scope)
+	if IsNameTaken(err) {
+		return c.Open(ctx, port, spare, scope)
+	}
+	return resp, err
+}
+
+// IsNameTaken reports whether the edge refused a link because another one has
+// its name.
+func IsNameTaken(err error) bool {
+	return err != nil && strings.Contains(err.Error(), proto.CodeNameTaken+": ")
+}
+
+// AppAnswers reports whether something listens on a local port.
+func AppAnswers(port int) bool {
+	conn, err := client.DialApp(500*time.Millisecond, port)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
 // Close removes (closes) the named tunnel and reports whether it was
 // present. A missing name is not an error (the call is idempotent).
 // NB: this closes a *tunnel* by name — it does not release the
@@ -124,6 +176,30 @@ func (c *LocalClient) List(ctx context.Context) ([]ListItem, error) {
 		return nil, decodeErr(resp)
 	}
 	var out []ListItem
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// ErrNoVisits means the process is older than `beamd logs`.
+var ErrNoVisits = errors.New("no visits from this version")
+
+// Visits returns the visits that came in after the one numbered after.
+func (c *LocalClient) Visits(ctx context.Context, after int) ([]Visit, error) {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/visits?after="+strconv.Itoa(after), nil)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrNoVisits
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, decodeErr(resp)
+	}
+	var out []Visit
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ func mcpCmd(args []string) {
 		}
 		return ""
 	}
+	srv.DefaultName = func(port int) (name, spare string) { return defaultLabel(rc.Cwd, port) }
 	if rc.loginServer == "" {
 		rc.mustAuth()
 	}

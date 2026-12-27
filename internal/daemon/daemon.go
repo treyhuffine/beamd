@@ -34,6 +34,7 @@ type Daemon struct {
 	stopped  chan struct{} // closed once Shutdown has cleaned up
 
 	version string
+	visits  *Visits
 
 	// saved is what's on disk for this agent, nil if it doesn't keep its
 	// tunnels. Its Tunnels are filled in from the client on every save.
@@ -44,11 +45,14 @@ type Daemon struct {
 }
 
 func New(c *client.Client, socketPath string) *Daemon {
-	return &Daemon{client: c, socket: socketPath, stopped: make(chan struct{})}
+	return &Daemon{client: c, socket: socketPath, visits: &Visits{}, stopped: make(chan struct{})}
 }
 
 // SetVersion is the version reported by /healthz. Call it before Serve.
 func (d *Daemon) SetVersion(v string) { d.version = v }
+
+// ShowVisits answers `beamd logs` with these. Call it before Serve.
+func (d *Daemon) ShowVisits(v *Visits) { d.visits = v }
 
 // Keep saves the tunnels on every change, so that the next agent can bring them
 // back. saved is what this one started from. Call it before Serve.
@@ -127,6 +131,7 @@ func (d *Daemon) Serve() error {
 	mux.HandleFunc("/open", d.handleOpen)
 	mux.HandleFunc("/close", d.handleClose)
 	mux.HandleFunc("/list", d.handleList)
+	mux.HandleFunc("GET /visits", d.visits.serve)
 	mux.HandleFunc("/healthz", d.handleHealthz)
 	mux.HandleFunc("/shutdown", d.handleShutdown)
 
