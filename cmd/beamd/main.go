@@ -111,15 +111,15 @@ func usage() { fmt.Fprint(os.Stderr, usageText) }
 
 const usageText = `Give an app that runs on this computer a public HTTPS link.
 
-  beamd open 3000              a link to the app on port 3000
-  beamd open 3000 --as web     with a name you choose
-  beamd run -- npx vite        start a dev server and give it a link
+  beamd run                    start this project's dev script and give it a link
+  beamd open                   a link to the app that's running from this folder
+  beamd open 3000 --as web     a link to port 3000, with a name you choose
 
 The first time, beamd asks you to approve this computer in a browser.
 
 links:
-  open            give a local port a link until the command ends (-d: until you close it)
-  run             run a command and give its port a link: run [name] -- <cmd...>
+  open            give an app a link until the command ends (-d: until you close it)
+  run             start an app and give it a link: run [script or command...]
   list            list the links open on this computer
   logs            show the visits to them: logs [name] [-f to keep watching]
   close           close a link by name or port

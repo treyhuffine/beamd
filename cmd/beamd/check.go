@@ -155,7 +155,7 @@ func detachedTunnels(agentSocket string) (*daemon.Saved, error) {
 	}
 	saved := &daemon.Saved{Slug: health.Slug}
 	for _, it := range items {
-		saved.Tunnels = append(saved.Tunnels, daemon.SavedTunnel{Name: it.Name, Port: it.Port, URL: it.URL})
+		saved.Tunnels = append(saved.Tunnels, daemon.SavedTunnel{Name: it.Name, Port: it.Port, Host: it.Host, URL: it.URL})
 	}
 	return saved, nil
 }

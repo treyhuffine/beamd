@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -27,6 +26,7 @@ import (
 	"github.com/dynamismlabs/beamd/internal/client"
 	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/daemon"
+	"github.com/dynamismlabs/beamd/internal/localapp"
 	"github.com/dynamismlabs/beamd/internal/naming"
 	"github.com/dynamismlabs/beamd/internal/service"
 )
@@ -91,8 +91,10 @@ type openResult struct {
 
 func openCmd(args []string) {
 	fs := flag.NewFlagSet("open", flag.ExitOnError)
-	asFlag := fs.String("as", "", "literal subdomain label (defaults to the project's folder)")
-	fromFlag := fs.String("from", "", "derive the label from: port | dir | repo | branch | worktree")
+	asFlag := fs.String("as", "", "name for the link (defaults to the project's folder)")
+	fs.StringVar(asFlag, "name", "", "same as --as")
+	fromFlag := fs.String("from", "", "derive the name from: port | dir | repo | branch | worktree")
+	portFlag := fs.Int("port", 0, "port your app is on (or say it without the flag: beamd open 3000)")
 	detach := fs.Bool("detach", false, "keep the link open in the background until `beamd close`, also after a restart, and return immediately")
 	fs.BoolVar(detach, "d", false, "shorthand for --detach")
 	jsonOut := fs.Bool("json", false, "print exactly one JSON object describing the tunnel, and nothing else")
@@ -101,19 +103,31 @@ func openCmd(args []string) {
 	code := addCodeFlag(fs)
 	insecure := fs.Bool("insecure", false, "skip edge TLS verification (self-signed dev edges only)")
 	cf := addClientFlags(fs)
-	_ = fs.Parse(hoistFlags(args, clientFlagValueNames("as", "from", "code")))
+	_ = fs.Parse(hoistFlags(args, clientFlagValueNames("as", "name", "from", "port", "code")))
 
+	words := fs.Args()
+	if *portFlag != 0 {
+		words = append(words, strconv.Itoa(*portFlag))
+	}
 	ctx := resolveContext(cf)
 
 	// Target a port number, a beamd.yaml `services:` name, or — with no arg —
-	// the repo's sole service.
-	arg, errMsg := chooseOpenArg(fs.NArg(), fs.Arg(0), ctx.Project)
+	// the repo's sole service or the app that's running here.
+	arg, errMsg := chooseOpenArg(words, ctx.Project)
 	if errMsg != "" {
 		fmt.Fprintln(os.Stderr, errMsg)
 		os.Exit(2)
 	}
 
-	port, svcLabel, terr := resolveOpenTarget(arg, ctx.Project)
+	var svcLabel string
+	var app localapp.Listener
+	var terr error
+	if arg == "" {
+		app, terr = findRunningApp(ctx.Cwd, *jsonOut)
+	} else {
+		app.Port, svcLabel, terr = resolveOpenTarget(arg, ctx.Project)
+		app.Host = localapp.HostOf(app.Port, ctx.Cwd)
+	}
 	if terr != nil {
 		fmt.Fprintln(os.Stderr, terr)
 		os.Exit(2)
@@ -124,17 +138,17 @@ func openCmd(args []string) {
 
 	// A named service contributes its own name as the label unless --as/--from
 	// override; then the normal naming ladder runs.
-	label, spare, err := resolveLabel(effectiveLabel(*asFlag, *fromFlag, svcLabel), *fromFlag, ctx, port)
+	label, spare, err := resolveLabel(effectiveLabel(*asFlag, *fromFlag, svcLabel), *fromFlag, ctx, app.Port)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "name:", err)
 		os.Exit(2)
 	}
 
 	if *detach {
-		openDetached(ctx, port, label, spare, *jsonOut, ins)
+		openDetached(ctx, app, label, spare, *jsonOut, ins)
 		return
 	}
-	openForeground(ctx, cfg, port, label, spare, *jsonOut, *quiet, ins)
+	openForeground(ctx, cfg, app, label, spare, *jsonOut, *quiet, ins)
 }
 
 // openForeground holds the tunnel in *this* process (the default, like
@@ -142,13 +156,14 @@ func openCmd(args []string) {
 // URL, and blocks until interrupted — then tears the tunnel down. No
 // agent is involved. `label` is the already-resolved tunnel name, and spare is
 // what to use when it's taken.
-func openForeground(tc *tunnelContext, cfg *config.Client, port int, label, spare string, jsonOut, quiet, insecure bool) {
+func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener, label, spare string, jsonOut, quiet, insecure bool) {
+	port := app.Port
 	quietClientLogs()
 
 	visits := &daemon.Visits{}
 	show := !jsonOut && !quiet && term.IsTerminal(int(os.Stdout.Fd()))
 	printed := make(chan struct{}) // closed once the link is on screen, above its visits
-	c, label, url, err := dialAndRegister(cfg, port, label, spare, tc.Scope, insecure, func(v client.Visit) {
+	c, label, url, err := dialAndRegister(cfg, app, label, spare, tc.Scope, insecure, func(v client.Visit) {
 		visits.Add(v)
 		if show {
 			<-printed
@@ -181,7 +196,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, port int, label, spar
 	}
 	close(printed)
 
-	go func() { reportApp(checkApp(port, hostOf(url))) }()
+	go func() { reportApp(checkApp(app, hostOf(url))) }()
 
 	// Block until stopped. The client keeps the tunnel alive across network
 	// blips on its own (reconnect + replay); we only exit on a signal or on
@@ -228,7 +243,7 @@ func holdTunnel(agentSocket string, c *client.Client, name, url string, port int
 
 // openDetached hands the tunnel to the selected profile's background agent
 // and returns immediately. This is the path automation (e.g. Flow) uses.
-func openDetached(tc *tunnelContext, port int, label, spare string, jsonOut, insecure bool) {
+func openDetached(tc *tunnelContext, app localapp.Listener, label, spare string, jsonOut, insecure bool) {
 	lc := ensureAgent(tc, insecure)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -239,7 +254,7 @@ func openDetached(tc *tunnelContext, port int, label, spare string, jsonOut, ins
 		}
 	}
 
-	resp, err := lc.OpenNamed(ctx, port, label, spare, tc.Scope)
+	resp, err := lc.OpenNamed(ctx, daemon.OpenRequest{Port: app.Port, Host: app.Host, Name: label, Scope: tc.Scope}, spare)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open failed:", err)
 		os.Exit(1)
@@ -251,7 +266,7 @@ func openDetached(tc *tunnelContext, port int, label, spare string, jsonOut, ins
 		mentionOtherLinks(ctx, lc, resp)
 		mentionUpdate(resp.LatestVersion)
 	}
-	reportApp(checkApp(port, hostOf(resp.URL)))
+	reportApp(checkApp(app, hostOf(resp.URL)))
 }
 
 // mentionOtherLinks says when the port already had a link. It stays open and now
@@ -338,9 +353,9 @@ func mustTransport(cfg *config.Client) string {
 }
 
 // dialAndRegister opens a foreground connection to the edge and registers
-// name→port, or spare→port if name is taken. It returns the live client, the
-// name it got and its public URL. The caller owns closing the client.
-func dialAndRegister(cfg *config.Client, port int, name, spare, scope string, insecure bool, onVisit func(client.Visit)) (*client.Client, string, string, error) {
+// name→app, or spare→app if name is taken. It returns the live client, the name it
+// got and its public URL. The caller owns closing the client.
+func dialAndRegister(cfg *config.Client, app localapp.Listener, name, spare, scope string, insecure bool, onVisit func(client.Visit)) (*client.Client, string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	c, err := client.Connect(ctx, cfg.Server, cfg.Token, client.Options{
 		InsecureSkipVerify:     insecure,
@@ -355,230 +370,16 @@ func dialAndRegister(cfg *config.Client, port int, name, spare, scope string, in
 	if err != nil {
 		return nil, "", "", fmt.Errorf("connect to edge: %w", err)
 	}
-	url, err := c.Register(name, port)
+	url, err := c.RegisterAt(name, app.Host, app.Port)
 	if spare != "" && daemon.IsNameTaken(err) {
 		name = spare
-		url, err = c.Register(name, port)
+		url, err = c.RegisterAt(name, app.Host, app.Port)
 	}
 	if err != nil {
 		_ = c.Close()
 		return nil, "", "", err
 	}
 	return c, name, url, nil
-}
-
-// splitRunArgs splits `run` args on the first "--": the part before is
-// run's own flags + optional name, the part after is the command to execute.
-// ok is false when there's no "--" or nothing follows it.
-func splitRunArgs(args []string) (runArgs, cmdArgs []string, ok bool) {
-	for i, a := range args {
-		if a == "--" {
-			if i == len(args)-1 {
-				return nil, nil, false
-			}
-			return args[:i], args[i+1:], true
-		}
-	}
-	return nil, nil, false
-}
-
-// runCmd wraps a command as a tunnel: it resolves the edge + name like
-// `open` (account, beamd.yaml, --as/--from), connects to the edge *first*
-// (fail fast on a bad token before booting the dev server), then runs the
-// command with $PORT/$HOST/$BEAMD_URL set and any framework flags injected,
-// waits for it to listen, registers, and cleans up (tunnel + the command's
-// whole process group) on Ctrl-C or when the command exits. The name is
-// optional — it falls through the naming ladder when omitted.
-//
-// Usage: beamd run [name] [--as L|--from S] [--port N] [--json] -- <cmd...>
-func runCmd(args []string) {
-	runArgs, cmdArgs, ok := splitRunArgs(args)
-	if !ok {
-		fmt.Fprintln(os.Stderr, "usage: beamd run [name] [--as label | --from src] [--port N] [--json] -- <command> [args...]")
-		os.Exit(2)
-	}
-
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	asFlag := fs.String("as", "", "literal subdomain label")
-	fromFlag := fs.String("from", "", "derive the label from: port | dir | repo | branch | worktree")
-	portFlag := fs.Int("port", 0, "local port to expose (0 = pick a free one and set $PORT)")
-	jsonOut := fs.Bool("json", false, "print one JSON object describing the tunnel, and nothing else")
-	code := addCodeFlag(fs)
-	insecure := fs.Bool("insecure", false, "skip edge TLS verification (self-signed dev edges only)")
-	cf := addClientFlags(fs)
-	_ = fs.Parse(hoistFlags(runArgs, clientFlagValueNames("as", "from", "port", "code")))
-
-	if fs.NArg() > 1 {
-		fmt.Fprintln(os.Stderr, "usage: beamd run [name] ... -- <command> [args...]")
-		os.Exit(2)
-	}
-
-	ctx := resolveContext(cf)
-	cfg := ctx.mustLogin("open your link", *code, *insecure)
-
-	port := *portFlag
-	if port == 0 {
-		port = freePort()
-	}
-
-	// A positional name is an explicit literal (like --as); otherwise walk
-	// the naming ladder (--as/--from → beamd.yaml → global → project).
-	var label string
-	if fs.NArg() == 1 {
-		label = fs.Arg(0)
-		if err := naming.ValidateLabel(label); err != nil {
-			fmt.Fprintln(os.Stderr, "invalid name:", err)
-			os.Exit(2)
-		}
-	} else {
-		l, spare, err := resolveLabel(*asFlag, *fromFlag, ctx, port)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "name:", err)
-			os.Exit(2)
-		}
-		// The command gets its URL before it starts, so settle the name now.
-		if spare != "" && ctx.nameInUse(l) {
-			l = spare
-		}
-		label = l
-	}
-
-	quietClientLogs()
-
-	// Connect BEFORE spawning the child, so a bad token / unreachable edge
-	// fails immediately rather than after the dev server boots. Slug + base
-	// are known right after Connect, so the child can be handed its public
-	// URL up front (BEAMD_URL, allowed-hosts) even though we register later.
-	visits := &daemon.Visits{}
-	dialCtx, cancelDial := context.WithTimeout(context.Background(), 30*time.Second)
-	c, err := client.Connect(dialCtx, cfg.Server, cfg.Token, client.Options{
-		InsecureSkipVerify:     *insecure || cfg.InsecureSkipVerify,
-		Scope:                  ctx.Scope,
-		YamuxStreamWindowBytes: mustYamuxWindow(),
-		Transport:              mustTransport(cfg),
-		OnAccessChange:         reportAccessChange,
-		OnVisit:                visits.Add,
-		Version:                Version,
-	})
-	cancelDial()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "run: connect to edge:", err)
-		os.Exit(1)
-	}
-	defer c.Close()
-
-	// Preview URL handed to the child up front (BEAMD_URL, allowed-hosts) since env
-	// is immutable once it starts. Built from the edge's real URL shape (sent in
-	// hello_ok; empty → hyphen for older edges), so self-host subdomain/flat
-	// deployments get the right origin instead of a guessed hyphen host. The edge
-	// still returns the authoritative host on register — which can additionally
-	// carry a custom-domain primary that isn't knowable before the child starts.
-	host := naming.Hostname(label, c.Slug(), c.BaseDomain(), naming.ParseShape(c.Shape()))
-	publicURL := "https://" + host
-	// Vite/Next allowed-hosts: the wildcard parent of the tunnel host —
-	// `.<slug>.<base>` when namespaced, `.<base>` when flat. Derive it from
-	// the host (drop the first label) so it's correct either way.
-	baseSuffix := host
-	if i := strings.IndexByte(host, '.'); i >= 0 {
-		baseSuffix = host[i:]
-	}
-
-	// Make any framework reachable: inject --port/--host for the $PORT-ignorers.
-	cmdArgs, _ = injectFrameworkFlags(cmdArgs, port)
-	if hint := nextAllowedOriginsHint(cmdArgs, host); hint != "" && !*jsonOut {
-		fmt.Fprintln(os.Stderr, hint)
-	}
-
-	// Run via sh so node_modules/.bin (on the augmented PATH) resolves the
-	// command; its own process group lets us tear down the whole tree.
-	child := exec.Command("sh", append([]string{"-c", `exec "$0" "$@"`}, cmdArgs...)...)
-	child.Env = childEnv(port, publicURL, baseSuffix, ctx.Cwd)
-	child.Stdin = os.Stdin
-	child.Stderr = os.Stderr
-	if *jsonOut {
-		child.Stdout = os.Stderr // keep our stdout pure for the JSON object
-	} else {
-		child.Stdout = os.Stdout
-	}
-	child.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-
-	if err := child.Start(); err != nil {
-		fmt.Fprintln(os.Stderr, "run: start command:", err)
-		os.Exit(1)
-	}
-
-	childExited := make(chan struct{})
-	var childErr error
-	go func() { childErr = child.Wait(); close(childExited) }()
-
-	// Install the teardown handler *now*, before the (up-to-30s) wait — so a
-	// Ctrl-C during startup still tears down the child instead of orphaning
-	// the dev server. The child is in its own process group, so the terminal's
-	// SIGINT reaches beamd, not the child; we forward it explicitly.
-	// Closing the terminal counts too: it only reaches beamd, so without this
-	// the dev server would keep running with nobody watching it.
-	sigs := stopSignals()
-	go func() {
-		<-sigs
-		if !*jsonOut {
-			fmt.Fprintln(os.Stderr, "\nshutting down…")
-		}
-		_ = c.Close()
-		killChild(child, childExited)
-		os.Exit(0)
-	}()
-
-	// Wait for the child to bind $PORT, then register — so the URL only goes
-	// live once the backend is actually up.
-	if !waitListening(port, 30*time.Second, childExited) {
-		select {
-		case <-childExited:
-			fmt.Fprintf(os.Stderr, "run: %q exited before listening on port %d: %v\n", cmdArgs[0], port, childErr)
-		default:
-			fmt.Fprintf(os.Stderr, "run: %q didn't listen on port %d within 30s\n", cmdArgs[0], port)
-			killChild(child, childExited)
-		}
-		os.Exit(1)
-	}
-
-	url, err := c.Register(label, port)
-	if err != nil {
-		killChild(child, childExited)
-		fmt.Fprintln(os.Stderr, "run: register tunnel:", err)
-		if daemon.IsNameTaken(err) {
-			fmt.Fprintln(os.Stderr, "run: choose another name with --as")
-		}
-		os.Exit(1)
-	}
-	held := holdTunnel(ctx.AgentSocket, c, label, url, port, visits)
-
-	if *jsonOut {
-		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
-	} else {
-		fmt.Printf("%s  →  http://localhost:%d  (running: %s)\n\nYour link is live. Press Ctrl-C to close it and stop the command.\n", url, port, strings.Join(cmdArgs, " "))
-		mentionUpdate(c.LatestVersion())
-	}
-
-	// Block until the command exits on its own or someone runs `beamd close`
-	// (Ctrl-C is handled by the goroutine above, which exits the process).
-	select {
-	case <-childExited:
-	case <-held.Closed():
-		held.Release()
-		if !*jsonOut {
-			fmt.Fprintln(os.Stderr, "\nclosed by `beamd close`")
-		}
-		killChild(child, childExited)
-		return
-	}
-	held.Release()
-	if !*jsonOut {
-		fmt.Fprintf(os.Stderr, "\ncommand exited: %v\n", childErr)
-	}
-	_ = c.Close()
-	if ee, ok := childErr.(*exec.ExitError); ok {
-		os.Exit(ee.ExitCode())
-	}
 }
 
 // freePort grabs an ephemeral TCP port and releases it, returning the
@@ -591,41 +392,6 @@ func freePort() int {
 	}
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port
-}
-
-// waitListening polls until something accepts TCP on port, returning true
-// once it does, or false on timeout or the child exiting first.
-func waitListening(port int, timeout time.Duration, childExited <-chan struct{}) bool {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		select {
-		case <-childExited:
-			return false
-		default:
-		}
-		conn, err := client.DialApp(200*time.Millisecond, port)
-		if err == nil {
-			_ = conn.Close()
-			return true
-		}
-		time.Sleep(150 * time.Millisecond)
-	}
-	return false
-}
-
-// killChild signals the command's process group, escalating to SIGKILL if
-// it doesn't exit promptly.
-func killChild(cmd *exec.Cmd, exited <-chan struct{}) {
-	if cmd.Process == nil {
-		return
-	}
-	pgid := -cmd.Process.Pid // negative = the whole process group
-	_ = syscall.Kill(pgid, syscall.SIGTERM)
-	select {
-	case <-exited:
-	case <-time.After(3 * time.Second):
-		_ = syscall.Kill(pgid, syscall.SIGKILL)
-	}
 }
 
 // listCmd shows every tunnel open on this computer for the account: the
@@ -681,7 +447,7 @@ func closeCmd(args []string) {
 		fmt.Fprintln(os.Stderr, "usage: beamd close <name|port> [--json]")
 		os.Exit(2)
 	}
-	name := fs.Arg(0)
+	name := naming.LabelFromText(fs.Arg(0))
 	rc := resolveContext(cf)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

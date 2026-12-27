@@ -14,6 +14,7 @@ import (
 
 	"github.com/dynamismlabs/beamd/internal/client"
 	"github.com/dynamismlabs/beamd/internal/daemon"
+	"github.com/dynamismlabs/beamd/internal/naming"
 )
 
 // visitLine is a visit as a person reads it. name goes first when there is more
@@ -46,7 +47,7 @@ func logsCmd(args []string) {
 		fmt.Fprintln(os.Stderr, "usage: beamd logs [name] [-f] [--json]")
 		os.Exit(2)
 	}
-	name := fs.Arg(0)
+	name := naming.LabelFromText(fs.Arg(0))
 	rc := resolveContext(cf)
 
 	links := rc.openLinks()

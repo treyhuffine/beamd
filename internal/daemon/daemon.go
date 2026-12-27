@@ -68,7 +68,7 @@ func (d *Daemon) save() {
 	defer d.savedMu.Unlock()
 	d.saved.Tunnels = d.saved.Tunnels[:0]
 	for _, t := range d.client.Tunnels() {
-		d.saved.Tunnels = append(d.saved.Tunnels, SavedTunnel{Name: t.Name, Port: t.Port, URL: t.URL})
+		d.saved.Tunnels = append(d.saved.Tunnels, SavedTunnel{Name: t.Name, Port: t.Port, Host: t.Host, URL: t.URL})
 	}
 	var err error
 	if len(d.saved.Tunnels) == 0 {
@@ -246,7 +246,7 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	url, err := d.client.Register(req.Name, req.Port)
+	url, err := d.client.RegisterAt(req.Name, req.Host, req.Port)
 	d.save()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -303,7 +303,7 @@ func (d *Daemon) handleList(w http.ResponseWriter, r *http.Request) {
 	tunnels := d.client.Tunnels()
 	items := make([]ListItem, 0, len(tunnels))
 	for _, t := range tunnels {
-		items = append(items, ListItem{Name: t.Name, Port: t.Port, URL: t.URL, Healthy: t.Up})
+		items = append(items, ListItem{Name: t.Name, Port: t.Port, Host: t.Host, URL: t.URL, Healthy: t.Up})
 	}
 	writeJSON(w, http.StatusOK, items)
 }

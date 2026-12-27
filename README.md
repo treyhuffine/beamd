@@ -283,15 +283,25 @@ updates by itself. `npx @beamd/cli@latest` is always the newest version.
 
 ### Naming the tunnel
 
-A link is named after your project: the top folder of its git repository, or the
-folder you're in. A second app in the same project gets the port added
-(`my-app-3001`), and outside a project, as in your home folder, the name is the port.
-Set it explicitly, or derive it another way:
+A link is named after your project:
+
+| Where you are | Name |
+| --- | --- |
+| `~/code/my-app` | `my-app` |
+| `~/code/my-app/apps/web`, with its own `package.json` | `my-app-web` |
+| a git worktree of `my-app` on the branch `ada/fix-login` | `my-app-fix-login` |
+
+A second app in the same place gets the port added (`my-app-3001`), and outside a
+project, as in your home folder, the name is the port. Set it explicitly, or derive
+it another way:
 
 ```
-beamd open 3001 --as api      # literal label  → api.<base>
-beamd open 3001 --from port    # derive it      → 3001.<base>
+beamd open 3001 --as api       # → api.<base>
+beamd open 3001 --as "My App"  # → my-app.<base>
+beamd open 3001 --from port    # → 3001.<base>
 ```
+
+`--name` is the same as `--as`.
 
 `--from` sources: `port`, `dir` (folder name), `repo` (git repo
 name), `branch` (current git branch), `worktree` (`<branch>-<repo>` when in a
@@ -369,23 +379,39 @@ beamd open         # in this repo, lists the services to pick from
 The service name becomes the label (override with `--as`). `beamd link
 --services api=3000,web=8080` writes the block for you.
 
-### Wrap a command (`beamd run`)
-
-Run a dev server and expose it in one step — picks a free port, sets `$PORT`,
-waits for it to listen, opens the tunnel, and tears everything (tunnel +
-process tree) down on exit:
+### Start an app and open its link (`beamd run`)
 
 ```
-beamd run -- npm run dev       # name from beamd.yaml / --from / the project
-beamd run api -- npm run dev    # explicit name
+beamd run                      # the dev script in package.json
+beamd run dev:web              # another script
+beamd run next dev             # any command
+beamd run --as api go run .    # with a name you choose
 ```
 
-`run` resolves the edge + scope + name exactly like `open` (accounts, `beamd.yaml`,
-`--as` / `--from`) and makes **any** framework reachable through the tunnel:
-it sets `$BEAMD_URL` (the public URL, for OAuth callbacks / absolute links),
-injects the allowed-host env so Vite/Next don't reject the tunnel domain,
-adds `--port` / `--host` for frameworks that ignore `$PORT` (Vite, Astro,
-Angular, …), and resolves project-local binaries via `node_modules/.bin`.
+It finds the port by looking at what the command opened, so it doesn't matter
+which one your app uses or what else runs on port 3000. Next.js, Vite and other dev
+servers that look for a free port themselves keep their usual one. Anything else gets
+a port in `$PORT` that stays the same for the project. `--port 4000` sets it yourself.
+A script that starts several apps gets the link for the website, and `run` lists
+the others.
+
+It works in a `package.json` script, so `npm run dev` always comes with a link:
+
+```json
+"dev": "beamd run next dev"
+```
+
+There the app starts even when a link isn't possible: offline, in CI, or on the
+computer of someone who doesn't use Beamd. `BEAMD=0 npm run dev` leaves the link out.
+
+`run` also sets `$BEAMD_URL` to the public URL, allows the link's address in Vite,
+and finds programs in `node_modules/.bin`. Ctrl-C closes the link and stops
+everything the command started.
+
+### Open the app that's running
+
+`beamd open` without a port opens the app that runs from the folder you're in. With
+several it asks which one, and it never opens a helper of your editor or a database.
 
 ### MCP server (AI agents)
 

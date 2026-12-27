@@ -6,6 +6,8 @@ package daemon
 type OpenRequest struct {
 	Port int    `json:"port"`
 	Name string `json:"name,omitempty"`
+	// Host is the loopback address the app is on, when the caller found out.
+	Host string `json:"host,omitempty"`
 	// Scope is the org the CLI resolved for this open (flag/project/account).
 	// The agent's session is pinned to ONE scope at spawn; if this doesn't
 	// match, the agent must refuse rather than silently register the tunnel in
@@ -44,6 +46,8 @@ type ListItem struct {
 	Port    int    `json:"port"`
 	URL     string `json:"url"`
 	Healthy bool   `json:"healthy"`
+	// Host is the loopback address the app is on, left out when it isn't known.
+	Host string `json:"host,omitempty"`
 	// Foreground is true for a tunnel held by `beamd open` or `beamd run` in
 	// its own process, and left out for the agent's detached tunnels.
 	Foreground bool `json:"foreground,omitempty"`

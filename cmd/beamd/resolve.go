@@ -276,16 +276,20 @@ func resolveLabel(asFlag, fromFlag string, ctx *tunnelContext, port int) (label,
 }
 
 func literalLabel(name, from string) (label, spare string, err error) {
-	if err := naming.ValidateLabel(name); err != nil {
-		return "", "", fmt.Errorf("%s: %w", from, err)
+	label = naming.LabelFromText(name)
+	if label == "" {
+		return "", "", fmt.Errorf("%s: a name needs a letter from a to z or a digit", from)
 	}
-	return name, "", nil
+	return label, "", nil
 }
 
 // defaultLabel is the name of a link nobody named: the project, or the project
-// and the port for a second app in it.
+// and the port for a second app in it. port is 0 when it isn't known yet.
 func defaultLabel(dir string, port int) (label, spare string) {
 	project := naming.ProjectLabel(dir)
+	if project == "" && port == 0 {
+		return "app", ""
+	}
 	if project == "" {
 		return naming.LabelFromPort(port), ""
 	}
@@ -346,28 +350,27 @@ func serviceNames(p *config.Project) []string {
 	return names
 }
 
-const openUsageMsg = "usage: beamd open <port|service> [--as name | --from src] [-d] [--json]"
+const openUsageMsg = "usage: beamd open [port|service] [--as name | --from src] [-d] [--json]"
 
-// chooseOpenArg picks the `open` target from the parsed positional args and the
-// project: the single positional if given, else the repo's sole service when no
-// arg is passed. It returns the chosen argument, or a non-empty errMsg the
-// caller should print before exiting (usage, or a "pick one of N services"
-// hint). Pure, so the branching is unit-testable without the command machinery.
-func chooseOpenArg(nargs int, arg0 string, p *config.Project) (arg, errMsg string) {
+// chooseOpenArg picks the `open` target from the words after it and the project:
+// the single one if given, else the repo's sole service. It returns "" for the
+// app that's running here, or a non-empty errMsg to print before exiting (usage,
+// or a "pick one of N services" hint). Pure, so the branching is unit-testable
+// without the command machinery.
+func chooseOpenArg(words []string, p *config.Project) (arg, errMsg string) {
 	switch {
-	case nargs == 1:
-		return arg0, ""
-	case nargs > 1:
+	case len(words) == 1:
+		return words[0], ""
+	case len(words) > 1:
 		return "", openUsageMsg
 	}
-	// No positional: fall back to the repo's sole service, if any.
 	if name, _, ok := soleService(p); ok {
 		return name, ""
 	}
 	if names := serviceNames(p); len(names) > 1 {
 		return "", fmt.Sprintf("%s defines multiple services — pick one: beamd open <%s>", config.ProjectFile, strings.Join(names, "|"))
 	}
-	return "", openUsageMsg
+	return "", ""
 }
 
 // effectiveLabel resolves what to feed the naming ladder as the `--as` value: a

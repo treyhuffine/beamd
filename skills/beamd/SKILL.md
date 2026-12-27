@@ -78,9 +78,11 @@ beamd open 3000 --as web -d --json
   `beamd status` to find out why.
 - Give the user the `url` field exactly as printed. Never build a Beamd URL
   yourself.
-- `--as` sets the subdomain label (one lowercase DNS label). It defaults to the
-  project's folder, with the port added for a second app. When several copies of a project run at once (worktrees, branches), use
-  `--from worktree` or `--from branch` so each gets its own URL.
+- `--as` names the link, which becomes the start of its address. Without it the
+  link is called after the project's folder, with the package in a monorepo and the
+  branch in a git worktree, so several copies of a project each get their own URL.
+- Without a port, `beamd open -d --json` opens the app that runs from the current
+  folder. If there are several it exits 2 and lists the command for each.
 - If the repo has a `beamd.yaml` with `services:`, open a service by name:
   `beamd open api -d --json`.
 - Once the launching command has returned, load the same page through
@@ -89,23 +91,27 @@ beamd open 3000 --as web -d --json
   If you cannot keep the app running, share a saved copy or explain that
   the link is temporary.
 
-## 3. Dev servers that reject the tunnel host
+## 3. Start the app with Beamd
 
 Vite, Next.js and similar dev servers can refuse requests for an unknown Host
 (Vite says "Blocked request. This host is not allowed"). Use `beamd run`, which
-starts the command with `PORT`, `HOST` and `BEAMD_URL` set, adds the allowed-host
-settings and `--port` for frameworks that ignore `$PORT`, and tears everything
-down when the command exits:
+starts the app with the right settings and closes the link when the app stops:
 
 ```bash
-beamd run web --json -- npx vite        # Vite: name the framework itself
-beamd run web --json -- npm run dev     # Next.js and servers that read $PORT
+beamd run --json                       # the dev script in package.json
+beamd run --as web --json npx vite     # any command
 ```
 
-Beamd recognizes the framework from the command, and it can't see inside
-`npm run dev`. Vite ignores `$PORT`, so behind a script it starts on its own port
-and `run` gives up after 30 seconds with `didn't listen on port`. When you see
-that, call the framework directly, as in the first line.
+It finds the port the app opened, whichever that is, and sets `BEAMD_URL` to the
+public URL. If the app needs a certain port, pass `--port`. With `--json` it gives up
+after 30 seconds without a website, so leave `--json` out for an app that takes
+longer to start.
+
+Versions before 0.0.17 need `beamd run --json -- npx vite`, with the framework
+itself after the `--`: behind `npm run dev` they don't find Vite's port.
+
+If a project's own `dev` script has `beamd run` in it, `npm run dev` prints the link.
+`BEAMD=0 npm run dev` starts the app without one.
 
 `run` stays in the foreground for as long as the dev server runs. For a
 handoff, supervise the whole command outside the chat. Read the first

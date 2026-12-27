@@ -11,6 +11,7 @@ import (
 
 	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/devicecode"
+	"github.com/dynamismlabs/beamd/internal/localapp"
 )
 
 // fakeWebApp hands out logins and approves them once approved is set.
@@ -205,13 +206,13 @@ func TestCheckApp(t *testing.T) {
 	}
 	closed := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	if got := checkApp(closed, host); !strings.Contains(got, "nothing is answering") {
+	if got := checkApp(localapp.Listener{Port: closed}, host); !strings.Contains(got, "nothing is answering") {
 		t.Errorf("no app: %q", got)
 	}
 
 	var asked string
 	ok := serve(func(w http.ResponseWriter, r *http.Request) { asked = r.Host })
-	if got := checkApp(ok, host); got != "" {
+	if got := checkApp(localapp.Listener{Port: ok}, host); got != "" {
 		t.Errorf("working app: %q", got)
 	}
 	if asked != host {
@@ -222,12 +223,12 @@ func TestCheckApp(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`Blocked request. This host ("` + r.Host + `") is not allowed.`))
 	})
-	if got := checkApp(vite, host); !strings.Contains(got, "beamd run -- ") {
+	if got := checkApp(localapp.Listener{Port: vite}, host); !strings.Contains(got, "\n  beamd run") {
 		t.Errorf("Vite: %q", got)
 	}
 
 	private := serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
-	if got := checkApp(private, host); got != "" {
+	if got := checkApp(localapp.Listener{Port: private}, host); got != "" {
 		t.Errorf("an app's own 403: %q", got)
 	}
 }

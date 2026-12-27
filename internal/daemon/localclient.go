@@ -66,7 +66,11 @@ func (c *LocalClient) Ping(ctx context.Context) (*HealthzResponse, error) {
 // returns the resolved tunnel identity. A non-empty scope pins the request:
 // the agent refuses (409) if its session is connected to a different org.
 func (c *LocalClient) Open(ctx context.Context, port int, name, scope string) (*OpenResponse, error) {
-	body, _ := json.Marshal(OpenRequest{Port: port, Name: name, Scope: scope})
+	return c.open(ctx, OpenRequest{Port: port, Name: name, Scope: scope})
+}
+
+func (c *LocalClient) open(ctx context.Context, open OpenRequest) (*OpenResponse, error) {
+	body, _ := json.Marshal(open)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/open", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.http.Do(req)
@@ -87,9 +91,14 @@ func (c *LocalClient) Open(ctx context.Context, port int, name, scope string) (*
 // OpenNamed is Open for a name nobody chose. If another app on this computer or
 // in the organization has it, the link gets the spare name instead. A port that
 // already has its link keeps that one, under its old default name too.
-func (c *LocalClient) OpenNamed(ctx context.Context, port int, name, spare, scope string) (*OpenResponse, error) {
+func (c *LocalClient) OpenNamed(ctx context.Context, open OpenRequest, spare string) (*OpenResponse, error) {
+	as := func(name string) (*OpenResponse, error) {
+		open.Name = name
+		return c.open(ctx, open)
+	}
+	name, port := open.Name, open.Port
 	if spare == "" {
-		return c.Open(ctx, port, name, scope)
+		return as(name)
 	}
 	items, err := c.List(ctx)
 	if err != nil {
@@ -98,17 +107,17 @@ func (c *LocalClient) OpenNamed(ctx context.Context, port int, name, spare, scop
 	taken := false
 	for _, it := range items {
 		if it.Port == port && (it.Name == name || it.Name == spare || it.Name == naming.LabelFromPort(port)) {
-			return c.Open(ctx, port, it.Name, scope)
+			return as(it.Name)
 		}
 		// The project's app may have moved to another port. Its link moves along.
 		taken = taken || (it.Name == name && AppAnswers(it.Port))
 	}
 	if taken {
-		return c.Open(ctx, port, spare, scope)
+		return as(spare)
 	}
-	resp, err := c.Open(ctx, port, name, scope)
+	resp, err := as(name)
 	if IsNameTaken(err) {
-		return c.Open(ctx, port, spare, scope)
+		return as(spare)
 	}
 	return resp, err
 }

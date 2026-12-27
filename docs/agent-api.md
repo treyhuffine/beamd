@@ -50,7 +50,8 @@ Request:
 { "port": 3000, "name": "api" }
 ```
 `name` is optional; when omitted it's the port number. (The CLI names links after
-the project's folder and always sends the name.)
+the project's folder and always sends the name.) `host` is optional too: `127.0.0.1`
+or `::1`, for when another app has the same port on the other one.
 
 Response `200`:
 ```json
