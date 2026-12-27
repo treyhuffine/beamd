@@ -49,8 +49,9 @@ Request:
 ```json
 { "port": 3000, "name": "api" }
 ```
-`name` is optional; when omitted the edge derives it from the port (the
-decimal port number).
+`name` is optional; when omitted it's the port number. (The CLI names links after
+the project's folder and always sends the name.) `host` is optional too: `127.0.0.1`
+or `::1`, for when another app has the same port on the other one.
 
 Response `200`:
 ```json
@@ -95,6 +96,20 @@ Response `200`:
 ]
 ```
 `healthy` is true while the tunnel is registered on a live session to the edge.
+
+### `GET /visits`
+The last 200 visits to the agent's tunnels, oldest first. `?after=<seq>` returns only
+the ones after that number, for polling. `beamd logs` calls this. They live in
+memory, so a restarted agent starts over.
+
+Response `200`:
+```json
+[
+  { "seq": 1, "at": "2026-12-26T10:15:04.21Z", "name": "api", "method": "GET", "path": "/health", "status": 200, "ms": 12 }
+]
+```
+`path` never includes the query string. Scripts, styles, images and fonts that
+loaded fine are left out.
 
 ### `GET /healthz`
 Agent + connection status.

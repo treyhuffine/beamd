@@ -28,6 +28,7 @@ type Saved struct {
 type SavedTunnel struct {
 	Name string `json:"name"`
 	Port int    `json:"port"`
+	Host string `json:"host,omitempty"`
 	URL  string `json:"url,omitempty"`
 }
 
@@ -104,7 +105,7 @@ func (s *Saved) InScope(scope string) bool {
 func (s *Saved) ClientTunnels() []client.Tunnel {
 	out := make([]client.Tunnel, len(s.Tunnels))
 	for i, t := range s.Tunnels {
-		out[i] = client.Tunnel{Name: t.Name, Port: t.Port, URL: t.URL}
+		out[i] = client.Tunnel{Name: t.Name, Port: t.Port, Host: t.Host, URL: t.URL}
 	}
 	return out
 }

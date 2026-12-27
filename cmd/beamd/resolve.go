@@ -239,45 +239,61 @@ func (ctx *tunnelContext) mustAuth() *config.Client {
 }
 
 // resolveLabel applies the naming ladder (§2): --as / --from → beamd.yaml
-// name:/from: → global defaults → port. Returns a concrete, validated label
-// (never empty; defaults to the port number).
-func resolveLabel(asFlag, fromFlag string, ctx *tunnelContext, port int) (string, error) {
+// name:/from: → global defaults → the project's folder → the port. It returns a
+// concrete, validated label. A name nobody chose also comes with a spare, for
+// when another app of the same project has the first one.
+func resolveLabel(asFlag, fromFlag string, ctx *tunnelContext, port int) (label, spare string, err error) {
 	// Explicit flags win; --as (literal) beats --from (derive).
 	if asFlag != "" {
-		if err := naming.ValidateLabel(asFlag); err != nil {
-			return "", fmt.Errorf("--as %q: %w", asFlag, err)
-		}
-		return asFlag, nil
+		return literalLabel(asFlag, fmt.Sprintf("--as %q", asFlag))
 	}
 	if fromFlag != "" {
-		return naming.DeriveLabel(fromFlag, port, ctx.Cwd)
+		label, err = naming.DeriveLabel(fromFlag, port, ctx.Cwd)
+		return label, "", err
 	}
 	// Project beamd.yaml: literal name beats a derive source.
 	if ctx.Project != nil {
 		if ctx.Project.Name != "" {
-			if err := naming.ValidateLabel(ctx.Project.Name); err != nil {
-				return "", fmt.Errorf("beamd.yaml name %q: %w", ctx.Project.Name, err)
-			}
-			return ctx.Project.Name, nil
+			return literalLabel(ctx.Project.Name, fmt.Sprintf("beamd.yaml name %q", ctx.Project.Name))
 		}
 		if ctx.Project.From != "" {
-			return naming.DeriveLabel(ctx.Project.From, port, ctx.Cwd)
+			label, err = naming.DeriveLabel(ctx.Project.From, port, ctx.Cwd)
+			return label, "", err
 		}
 	}
 	// Global defaults.
 	if ctx.Global != nil {
 		if ctx.Global.Defaults.Name != "" {
-			if err := naming.ValidateLabel(ctx.Global.Defaults.Name); err != nil {
-				return "", fmt.Errorf("global default name %q: %w", ctx.Global.Defaults.Name, err)
-			}
-			return ctx.Global.Defaults.Name, nil
+			return literalLabel(ctx.Global.Defaults.Name, fmt.Sprintf("global default name %q", ctx.Global.Defaults.Name))
 		}
 		if ctx.Global.Defaults.From != "" {
-			return naming.DeriveLabel(ctx.Global.Defaults.From, port, ctx.Cwd)
+			label, err = naming.DeriveLabel(ctx.Global.Defaults.From, port, ctx.Cwd)
+			return label, "", err
 		}
 	}
-	// Built-in default: the port number.
-	return naming.LabelFromPort(port), nil
+	label, spare = defaultLabel(ctx.Cwd, port)
+	return label, spare, nil
+}
+
+func literalLabel(name, from string) (label, spare string, err error) {
+	label = naming.LabelFromText(name)
+	if label == "" {
+		return "", "", fmt.Errorf("%s: a name needs a letter from a to z or a digit", from)
+	}
+	return label, "", nil
+}
+
+// defaultLabel is the name of a link nobody named: the project, or the project
+// and the port for a second app in it. port is 0 when it isn't known yet.
+func defaultLabel(dir string, port int) (label, spare string) {
+	project := naming.ProjectLabel(dir)
+	if project == "" && port == 0 {
+		return "app", ""
+	}
+	if project == "" {
+		return naming.LabelFromPort(port), ""
+	}
+	return project, project + "-" + naming.LabelFromPort(port)
 }
 
 // resolveOpenTarget maps an `open` argument to a concrete local port plus a
@@ -334,28 +350,27 @@ func serviceNames(p *config.Project) []string {
 	return names
 }
 
-const openUsageMsg = "usage: beamd open <port|service> [--as name | --from src] [-d] [--json]"
+const openUsageMsg = "usage: beamd open [port|service] [--as name | --from src] [-d] [--json]"
 
-// chooseOpenArg picks the `open` target from the parsed positional args and the
-// project: the single positional if given, else the repo's sole service when no
-// arg is passed. It returns the chosen argument, or a non-empty errMsg the
-// caller should print before exiting (usage, or a "pick one of N services"
-// hint). Pure, so the branching is unit-testable without the command machinery.
-func chooseOpenArg(nargs int, arg0 string, p *config.Project) (arg, errMsg string) {
+// chooseOpenArg picks the `open` target from the words after it and the project:
+// the single one if given, else the repo's sole service. It returns "" for the
+// app that's running here, or a non-empty errMsg to print before exiting (usage,
+// or a "pick one of N services" hint). Pure, so the branching is unit-testable
+// without the command machinery.
+func chooseOpenArg(words []string, p *config.Project) (arg, errMsg string) {
 	switch {
-	case nargs == 1:
-		return arg0, ""
-	case nargs > 1:
+	case len(words) == 1:
+		return words[0], ""
+	case len(words) > 1:
 		return "", openUsageMsg
 	}
-	// No positional: fall back to the repo's sole service, if any.
 	if name, _, ok := soleService(p); ok {
 		return name, ""
 	}
 	if names := serviceNames(p); len(names) > 1 {
 		return "", fmt.Sprintf("%s defines multiple services — pick one: beamd open <%s>", config.ProjectFile, strings.Join(names, "|"))
 	}
-	return "", openUsageMsg
+	return "", ""
 }
 
 // effectiveLabel resolves what to feed the naming ladder as the `--as` value: a

@@ -5,6 +5,66 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-26
+
+### Added
+
+- **`beamd run` on its own starts your project's dev script** and opens its link.
+  `beamd run dev:web` runs another script, and the `--` in front of a command is no
+  longer needed: `beamd run next dev`.
+- **`beamd run` works in a `package.json` script**, as in `"dev": "beamd run next dev"`.
+  There the app starts with or without a link: offline, in CI and for someone who
+  isn't logged in. `BEAMD=0` leaves the link out.
+- **`beamd open` without a port** opens the app that runs from the folder you're in.
+  With several it asks which one.
+- `--name` does the same as `--as`, and `beamd open` takes `--port`.
+- **`beamd open` shows visits as they come in**: the time, method, status, how long
+  the app took and the path, without the part after `?`. Scripts, styles, images and
+  fonts that loaded fine are left out. `--quiet` turns it off. It only happens in a
+  terminal, never with `--json`.
+- **`beamd logs [name]`** shows the last 200 visits to links in the background or in
+  another terminal. `-f` keeps watching and `--json` prints one object per line. The
+  agent's local API has them at `GET /visits`. They are kept in memory only.
+- `beamd open`, `run` and `login` take `--code`, a one-time code from the website that
+  logs the computer in without a second approval. A code that was used or is too old
+  leads to the usual approval.
+- `beamd close` takes a port as well as a name.
+- A hosted edge tells its control plane which links a workspace has open, at
+  `/internal/open-links` on its own domain and with their shared secret.
+
+### Changed
+
+- **`beamd run` finds the port by looking at what the command opened.** It used to
+  wait for `$PORT`, so `beamd run -- npm run dev` gave up on a Vite project after 30
+  seconds. It now works with any script, also one that starts a website and an API.
+  It no longer stops an app that takes long to start, except with `--json`.
+- Dev servers that look for a free port themselves, such as Next.js and Vite, keep
+  their usual port under `beamd run`. Other apps get one in `$PORT` that stays the
+  same for the project instead of a random one. `--port` sets it, as before.
+- **Links are named after your project instead of the port**: the top folder of its
+  git repository, or the folder you're in. A package in a monorepo and a linked
+  worktree add theirs, as in `my-app-web` and `my-app-fix-login`. A second app in the
+  same place gets the port added, as in `my-app-3001`. Outside a project the name is
+  still the port. A background link that has its port as its name keeps it.
+  `defaults: {from: port}` in `~/.beamd/config` brings the old names back.
+- Names are cleaned up instead of refused: `--as "My App"` becomes `my-app`.
+- For Next.js, `beamd run` suggests an `allowedDevOrigins` line that reads the link's
+  host from `BEAMD_URL`. It fits every branch and everyone on the project, and it
+  allows that link only, where `*.beamd.run` would allow every link on the server.
+- `beamd open` says that `-d` keeps the link open in the background.
+- A hosted edge notices a renamed workspace or a new custom domain within 15 seconds
+  instead of 5 minutes. When its control plane doesn't answer, it keeps the
+  addresses it knew.
+
+### Fixed
+
+- Pressing a key no longer freezes an app under `beamd run`. Dev servers read keys
+  from the terminal, and the system suspended them for it.
+- When two apps have the same port, one on `127.0.0.1` and one on `::1`, the link
+  goes to the one from your project instead of always to the first.
+- `beamd run` opens the link for apps that refuse requests to `localhost`, such as
+  Django with its own `ALLOWED_HOSTS`.
+
 ## [0.0.16] - 2026-12-26
 
 ### Added

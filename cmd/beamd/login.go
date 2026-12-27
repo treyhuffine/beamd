@@ -79,9 +79,10 @@ func loginCmd(args []string) {
 	server := fs.String("server", "", "beamd edge address (default: the hosted service; required for self-host)")
 	token := fs.String("token", "", "bearer token / API key (copy-paste); omit for device-code login")
 	scope := fs.String("scope", "", "default scope for this account (hosted; default: personal)")
+	code := addCodeFlag(fs)
 	insecure := fs.Bool("insecure", false, "skip TLS verification for the discovery + device-code calls (dev/self-signed setups)")
 	configPath := fs.String("config", "", "write to an explicit config path instead of an account (automation)")
-	_ = fs.Parse(hoistFlags(args, map[string]bool{"server": true, "token": true, "scope": true, "config": true}))
+	_ = fs.Parse(hoistFlags(args, map[string]bool{"server": true, "token": true, "scope": true, "config": true, "code": true}))
 
 	// Hosted default: a bare `beamd login` (no server, no token) targets the
 	// control plane (production by default, or BEAMD_DEFAULT_HOST) and does
@@ -103,7 +104,7 @@ func loginCmd(args []string) {
 
 	acct := &config.Account{Server: *server, Token: *token, Kind: "token", InsecureSkipVerify: *insecure}
 	if *token == "" {
-		acct = mustApprove(*server, "log in", *insecure)
+		acct = mustApprove(*server, "log in", *code, *insecure)
 	}
 
 	// Explicit --config writes a standalone {server, token} config (the
@@ -139,13 +140,25 @@ func loggedInAs(a *config.Account) string {
 	return fmt.Sprintf("Logged in (%s)", a.Server)
 }
 
+func addCodeFlag(fs *flag.FlagSet) *string {
+	return fs.String("code", "", "one-time code from the website that logs this computer in")
+}
+
 // mustLogin is mustAuth for the commands that open a tunnel: on a computer that
-// isn't logged in yet, it logs in first. purpose completes "to …".
-func (ctx *tunnelContext) mustLogin(purpose string, insecure bool) *config.Client {
+// isn't logged in yet, it logs in first. purpose completes "to …". code is a
+// one-time code that does it without an approval, or "".
+func (ctx *tunnelContext) mustLogin(purpose, code string, insecure bool) *config.Client {
 	if ctx.Client != nil || ctx.loginServer == "" {
+		if code != "" && ctx.Account != nil {
+			who := ctx.Account.DefaultScope
+			if who == "" {
+				who = ctx.Account.Server
+			}
+			fmt.Fprintf(os.Stderr, "beamd: this computer is already logged in as %s, so the code isn't needed. To switch, run `%s logout` first\n\n", who, self())
+		}
 		return ctx.mustAuth()
 	}
-	acct := mustApprove(ctx.loginServer, purpose, insecure)
+	acct := mustApprove(ctx.loginServer, purpose, code, insecure)
 	if _, err := addAccount(acct); err != nil {
 		fmt.Fprintln(os.Stderr, "login:", err)
 		os.Exit(1)
@@ -155,9 +168,16 @@ func (ctx *tunnelContext) mustLogin(purpose string, insecure bool) *config.Clien
 	return ctx.Client
 }
 
-// mustApprove gets this computer approved by a person, or exits after printing
-// the link that does it.
-func mustApprove(server, purpose string, insecure bool) *config.Account {
+// mustApprove logs this computer in with a one-time code, or gets it approved by
+// a person, or exits after printing the link that does it.
+func mustApprove(server, purpose, code string, insecure bool) *config.Account {
+	if code != "" {
+		acct, err := redeem(server, code, insecure)
+		if err == nil {
+			return acct
+		}
+		fmt.Fprintf(os.Stderr, "%s\n\n", err)
+	}
 	acct, prompt, err := approve(server, insecure, purpose)
 	switch {
 	case err != nil:
@@ -168,6 +188,28 @@ func mustApprove(server, purpose string, insecure bool) *config.Account {
 		os.Exit(2)
 	}
 	return acct
+}
+
+// redeem logs in with a one-time code from the website. The person who copied it
+// was logged in there, so nobody has to approve anything.
+func redeem(server, code string, insecure bool) (*config.Account, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	hc := loginClient(insecure)
+	disc, err := devicecode.Discover(ctx, hc, server)
+	if err != nil {
+		return nil, fmt.Errorf("beamd: couldn't check the code: %w", err)
+	}
+	if disc == nil {
+		return nil, fmt.Errorf("beamd: %s doesn't take one-time codes", server)
+	}
+	p := &devicecode.Pending{Server: server, Insecure: insecure, TokenURL: disc.TokenURL, DeviceCode: code}
+	res, err := p.Poll(ctx, hc)
+	if err != nil {
+		return nil, errors.New("beamd: that code didn't work. Each one works once, for an hour. Approve this computer instead:")
+	}
+	clearPending()
+	return accountFrom(res, p), nil
 }
 
 // approve starts a login, or takes up the one that's waiting, and stays for the

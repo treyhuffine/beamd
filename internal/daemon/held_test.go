@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/dynamismlabs/beamd/internal/client"
 )
 
 // agentSocketPath is short, because macOS caps unix socket paths at 104 bytes.
@@ -25,9 +27,11 @@ func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 	agent := agentSocketPath(t)
 	ctx := context.Background()
 	open := true
+	visits := &Visits{}
+	visits.Add(client.Visit{Name: "app", Method: "GET", Path: "/", Status: 200})
 	held, err := Hold(agent,
 		func() ListItem { return ListItem{Name: "app", Port: 3000, URL: "https://app.test", Healthy: open} },
-		func() { open = false })
+		func() { open = false }, visits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +45,14 @@ func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 	items, err := ListAll(ctx, agent)
 	if err != nil || len(items) != 1 || items[0].Name != "app" || !items[0].Foreground || !items[0].Healthy {
 		t.Fatalf("list = %+v, %v", items, err)
+	}
+
+	sockets := OpenSockets(ctx, agent)
+	if len(sockets) != 1 {
+		t.Fatalf("sockets = %v", sockets)
+	}
+	if got, err := NewLocalClient(sockets[0]).Visits(ctx, 0); err != nil || len(got) != 1 || got[0].Path != "/" || got[0].Seq != 1 {
+		t.Errorf("visits = %+v, %v", got, err)
 	}
 
 	if removed, err := CloseAny(ctx, agent, "other", "", ""); removed || err != nil {
@@ -98,7 +110,7 @@ func TestCloseAsksWhichOrganization(t *testing.T) {
 	for i, slug := range []string{"acme", "umbrella"} {
 		held, err := Hold(agent,
 			func() ListItem { return ListItem{Name: "api", URL: "https://api-" + slug + ".test", Slug: slug} },
-			func() { closed[slug] = true })
+			func() { closed[slug] = true }, &Visits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,7 +147,7 @@ func TestUnlistedTunnel(t *testing.T) {
 		t.Error("closed")
 	default:
 	}
-	if _, err := Hold(filepath.Join("/tmp", string(make([]byte, 200))), nil, nil); err == nil {
+	if _, err := Hold(filepath.Join("/tmp", string(make([]byte, 200))), nil, nil, nil); err == nil {
 		t.Error("want an error for a path no socket can have")
 	}
 }

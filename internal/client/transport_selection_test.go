@@ -1090,6 +1090,7 @@ func newSelectionTestClient(serverAddr string, opts Options) *Client {
 		token:        "tok",
 		opts:         opts,
 		intended:     make(map[string]int),
+		hosts:        make(map[string]string),
 		closed:       make(chan struct{}),
 		handlerSlots: make(chan struct{}, maxStreamHandlers),
 		quicDialer:   tunnel.NewQUICDialer(),
@@ -1568,7 +1569,7 @@ func TestDialLocalBackendUsesBoundedContext(t *testing.T) {
 	started := time.Now()
 	var gotAddress string
 	var gotDeadline time.Time
-	_, err := dialLocalBackend(testTimeout, 4321, func(
+	_, err := dialLocalBackend(testTimeout, "", 4321, func(
 		ctx context.Context,
 		network string,
 		address string,

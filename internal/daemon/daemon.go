@@ -34,6 +34,7 @@ type Daemon struct {
 	stopped  chan struct{} // closed once Shutdown has cleaned up
 
 	version string
+	visits  *Visits
 
 	// saved is what's on disk for this agent, nil if it doesn't keep its
 	// tunnels. Its Tunnels are filled in from the client on every save.
@@ -44,11 +45,14 @@ type Daemon struct {
 }
 
 func New(c *client.Client, socketPath string) *Daemon {
-	return &Daemon{client: c, socket: socketPath, stopped: make(chan struct{})}
+	return &Daemon{client: c, socket: socketPath, visits: &Visits{}, stopped: make(chan struct{})}
 }
 
 // SetVersion is the version reported by /healthz. Call it before Serve.
 func (d *Daemon) SetVersion(v string) { d.version = v }
+
+// ShowVisits answers `beamd logs` with these. Call it before Serve.
+func (d *Daemon) ShowVisits(v *Visits) { d.visits = v }
 
 // Keep saves the tunnels on every change, so that the next agent can bring them
 // back. saved is what this one started from. Call it before Serve.
@@ -64,7 +68,7 @@ func (d *Daemon) save() {
 	defer d.savedMu.Unlock()
 	d.saved.Tunnels = d.saved.Tunnels[:0]
 	for _, t := range d.client.Tunnels() {
-		d.saved.Tunnels = append(d.saved.Tunnels, SavedTunnel{Name: t.Name, Port: t.Port, URL: t.URL})
+		d.saved.Tunnels = append(d.saved.Tunnels, SavedTunnel{Name: t.Name, Port: t.Port, Host: t.Host, URL: t.URL})
 	}
 	var err error
 	if len(d.saved.Tunnels) == 0 {
@@ -127,6 +131,7 @@ func (d *Daemon) Serve() error {
 	mux.HandleFunc("/open", d.handleOpen)
 	mux.HandleFunc("/close", d.handleClose)
 	mux.HandleFunc("/list", d.handleList)
+	mux.HandleFunc("GET /visits", d.visits.serve)
 	mux.HandleFunc("/healthz", d.handleHealthz)
 	mux.HandleFunc("/shutdown", d.handleShutdown)
 
@@ -241,7 +246,7 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	url, err := d.client.Register(req.Name, req.Port)
+	url, err := d.client.RegisterAt(req.Name, req.Host, req.Port)
 	d.save()
 	if err != nil {
 		writeError(w, http.StatusBadGateway, err.Error())
@@ -298,7 +303,7 @@ func (d *Daemon) handleList(w http.ResponseWriter, r *http.Request) {
 	tunnels := d.client.Tunnels()
 	items := make([]ListItem, 0, len(tunnels))
 	for _, t := range tunnels {
-		items = append(items, ListItem{Name: t.Name, Port: t.Port, URL: t.URL, Healthy: t.Up})
+		items = append(items, ListItem{Name: t.Name, Port: t.Port, Host: t.Host, URL: t.URL, Healthy: t.Up})
 	}
 	writeJSON(w, http.StatusOK, items)
 }

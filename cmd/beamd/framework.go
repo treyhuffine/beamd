@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -119,9 +120,10 @@ func injectFrameworkFlags(args []string, port int) ([]string, bool) {
 }
 
 // childEnv builds the environment for the wrapped command: the parent env
-// with PORT/HOST set, BEAMD_URL (the public URL, so the app can
-// self-reference), the Vite allowed-hosts opener keyed to the tunnel domain,
-// and node_modules/.bin prepended to PATH.
+// with PORT/HOST set (unless port is 0, for a command that starts several apps),
+// BEAMD_URL (the public URL, so the app can self-reference), the Vite
+// allowed-hosts opener keyed to the tunnel domain, and node_modules/.bin
+// prepended to PATH.
 func childEnv(port int, publicURL, baseSuffix, cwd string) []string {
 	out := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
@@ -132,12 +134,16 @@ func childEnv(port int, publicURL, baseSuffix, cwd string) []string {
 	}
 	out = append(out,
 		"PATH="+augmentPath(cwd),
-		fmt.Sprintf("PORT=%d", port),
-		"HOST=127.0.0.1",
+		// The command may be a script that has `beamd run` in it. This link is the
+		// one it gets.
+		"BEAMD=0",
 		"BEAMD_URL="+publicURL,
 		// Vite reads this to allow the tunnel host; baseSuffix is ".<slug>.<base>".
 		"__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS="+baseSuffix,
 	)
+	if port != 0 {
+		out = append(out, fmt.Sprintf("PORT=%d", port), "HOST=127.0.0.1")
+	}
 	return out
 }
 
@@ -164,24 +170,25 @@ func augmentPath(cwd string) string {
 	return strings.Join(bins, string(os.PathListSeparator)) + string(os.PathListSeparator) + base
 }
 
-// nextAllowedOriginsHint returns a one-line hint when the command invokes the
-// Next.js dev server (whose allowed origins are config-only, not env), or ""
-// otherwise. Matches the `next` binary by basename so unrelated args
-// containing the substring "next" don't trigger it.
-func nextAllowedOriginsHint(args []string, host string) string {
-	isNext := false
-	for _, a := range args {
-		if filepath.Base(a) == "next" {
-			isNext = true
-			break
-		}
-	}
-	if !isNext {
+// nextAllowedOriginsHint returns what to add to the Next.js config when the
+// command starts its dev server, whose allowed origins can't come from the
+// environment. It's "" for anything else and for a project that has them.
+//
+// The line reads the link's host from $BEAMD_URL, so it can be committed: it fits
+// every branch and everyone on the team. "*.beamd.run" would too, but it lets in
+// other people's links, which is what Next.js has the list against.
+func nextAllowedOriginsHint(command []string, cwd string) string {
+	if !slices.ContainsFunc(command, func(word string) bool { return filepath.Base(word) == "next" }) {
 		return ""
 	}
-	return fmt.Sprintf(
-		"hint: Next.js dev rejects cross-origin hosts — add to next.config.js:\n"+
-			"      allowedDevOrigins: [%q]", host)
+	configs, _ := filepath.Glob(filepath.Join(cwd, "next.config.*"))
+	for _, file := range configs {
+		if b, err := os.ReadFile(file); err == nil && strings.Contains(string(b), "allowedDevOrigins") {
+			return ""
+		}
+	}
+	return "beamd: for hot reload through the link, add this to your Next.js config:\n" +
+		"      allowedDevOrigins: [new URL(process.env.BEAMD_URL ?? \"http://localhost\").hostname],\n"
 }
 
 // hasFlag reports whether args already contains --<name> in either the

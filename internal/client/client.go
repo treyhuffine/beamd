@@ -23,6 +23,7 @@ import (
 	"math/rand"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,6 +89,11 @@ type Options struct {
 	// this client's access while connected, and with "" when access is back. The
 	// client keeps trying in between, but slowly.
 	OnAccessChange func(problem string)
+
+	// OnVisit, if set, is called for each request that comes in, once the app
+	// starts to answer. Parts of a page that loaded fine are left out. It runs on
+	// the request's own goroutine, so it has to be quick.
+	OnVisit func(Visit)
 
 	// Version is this program's version, for the edge's log.
 	Version string
@@ -170,8 +176,9 @@ type Client struct {
 	sess       *session
 	slug       string
 	baseDomain string
-	shape      string         // edge URL shape from hello_ok ("" from older edges → hyphen)
-	intended   map[string]int // name → port; the desired registration state
+	shape      string            // edge URL shape from hello_ok ("" from older edges → hyphen)
+	intended   map[string]int    // name → port; the desired registration state
+	hosts      map[string]string // name → the loopback address to try first, if any
 	registered map[string]registration
 	registerMu sync.Mutex // serializes the *user-initiated* register flow
 
@@ -250,6 +257,7 @@ type registration struct {
 type Tunnel struct {
 	Name string
 	Port int
+	Host string // the loopback address its app is on, "" when that's not known
 	URL  string // as the edge last gave it
 	Up   bool   // registered on the current session
 }
@@ -264,6 +272,7 @@ func Resume(serverAddr, token string, tunnels []Tunnel, o Options) (*Client, err
 	c := newClient(serverAddr, token, o)
 	for _, t := range tunnels {
 		c.intended[t.Name] = t.Port
+		c.hosts[t.Name] = t.Host
 		c.registered[t.Name] = registration{url: t.URL}
 	}
 	go c.manage()
@@ -276,6 +285,7 @@ func newClient(serverAddr, token string, o Options) *Client {
 		token:        token,
 		opts:         o,
 		intended:     make(map[string]int),
+		hosts:        make(map[string]string),
 		registered:   make(map[string]registration),
 		closed:       make(chan struct{}),
 		retryNow:     make(chan struct{}, 1),
@@ -421,6 +431,12 @@ func (c *Client) Close() error {
 // If the client is currently disconnected, Register blocks (up to
 // RegisterTimeout) waiting for a session.
 func (c *Client) Register(name string, port int) (string, error) {
+	return c.RegisterAt(name, "", port)
+}
+
+// RegisterAt is Register for an app known to be on one loopback address. Another
+// app can have the same port on the other one.
+func (c *Client) RegisterAt(name, host string, port int) (string, error) {
 	if name == "" {
 		// The edge derives the label from the port for an empty name and
 		// sends that label on data streams; key our backend map under the
@@ -431,7 +447,9 @@ func (c *Client) Register(name string, port int) (string, error) {
 
 	c.mu.Lock()
 	prev, had := c.intended[name]
+	prevHost := c.hosts[name]
 	c.intended[name] = port
+	c.hosts[name] = host
 	c.mu.Unlock()
 
 	c.registerMu.Lock()
@@ -447,8 +465,10 @@ func (c *Client) Register(name string, port int) (string, error) {
 		if cur, ok := c.intended[name]; ok && cur == port {
 			if had {
 				c.intended[name] = prev
+				c.hosts[name] = prevHost
 			} else {
 				delete(c.intended, name)
+				delete(c.hosts, name)
 			}
 		}
 		c.mu.Unlock()
@@ -605,6 +625,7 @@ func sessionUnavailable(s *session) bool {
 func (c *Client) Unregister(name string) error {
 	c.mu.Lock()
 	delete(c.intended, name)
+	delete(c.hosts, name)
 	delete(c.registered, name)
 	s := c.sess
 	c.mu.Unlock()
@@ -623,7 +644,7 @@ func (c *Client) Tunnels() []Tunnel {
 	out := make([]Tunnel, 0, len(c.intended))
 	for name, port := range c.intended {
 		r := c.registered[name]
-		out = append(out, Tunnel{Name: name, Port: port, URL: r.url, Up: connected && r.sess == c.sess})
+		out = append(out, Tunnel{Name: name, Port: port, Host: c.hosts[name], URL: r.url, Up: connected && r.sess == c.sess})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -1458,6 +1479,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 
 	c.mu.Lock()
 	port, ok := c.intended[name]
+	host := c.hosts[name]
 	c.mu.Unlock()
 	if !ok {
 		slog.Warn("stream: no backend for name", "name", name)
@@ -1465,9 +1487,12 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 		return
 	}
 
-	backend, err := DialApp(backendDialTimeout, port)
+	watch := newWatcher(name, c.opts.OnVisit)
+	backend, err := DialAppAt(backendDialTimeout, host, port)
 	if err != nil {
 		slog.Warn("stream: dial backend", "name", name, "err", err.Error())
+		_ = stream.SetReadDeadline(time.Now().Add(time.Second))
+		watch.noApp(br)
 		stream.Abort(tunnel.StreamCanceled)
 		return
 	}
@@ -1479,7 +1504,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 	}
 	results := make(chan copyResult, 2)
 	go func() {
-		_, copyErr := io.Copy(backend, br)
+		copyErr := watch.copyRequest(backend, br)
 		if copyErr == nil {
 			if closer, ok := backend.(interface{ CloseWrite() error }); ok {
 				copyErr = closer.CloseWrite()
@@ -1488,7 +1513,7 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 		results <- copyResult{direction: "request", err: copyErr}
 	}()
 	go func() {
-		_, copyErr := io.Copy(stream, backend)
+		copyErr := watch.copyResponse(stream, backend)
 		if copyErr == nil {
 			copyErr = stream.CloseWrite()
 		}
@@ -1551,21 +1576,26 @@ func (c *Client) handleStream(s *session, stream tunnel.Stream) {
 	}
 }
 
-// dialLocalBackend connects to the app. Many dev servers listen on "localhost",
-// which Node resolves to ::1 alone on macOS, so a refused 127.0.0.1 isn't the
-// last word.
+// dialLocalBackend connects to the app, on host first if that's known. Many dev
+// servers listen on "localhost", which Node resolves to ::1 alone on macOS, so a
+// refused 127.0.0.1 isn't the last word.
 func dialLocalBackend(
 	timeout time.Duration,
+	host string,
 	port int,
 	dialContext func(context.Context, string, string) (net.Conn, error),
 ) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	conn, err := dialContext(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	first, second := "127.0.0.1", "::1"
+	if host == second {
+		first, second = second, first
+	}
+	conn, err := dialContext(ctx, "tcp", net.JoinHostPort(first, strconv.Itoa(port)))
 	if err == nil || ctx.Err() != nil {
 		return conn, err
 	}
-	if conn, err6 := dialContext(ctx, "tcp", fmt.Sprintf("[::1]:%d", port)); err6 == nil {
+	if conn, err2 := dialContext(ctx, "tcp", net.JoinHostPort(second, strconv.Itoa(port))); err2 == nil {
 		return conn, nil
 	}
 	return nil, err
@@ -1573,8 +1603,13 @@ func dialLocalBackend(
 
 // DialApp connects to the app on a local port the way the tunnel does.
 func DialApp(timeout time.Duration, port int) (net.Conn, error) {
+	return DialAppAt(timeout, "", port)
+}
+
+// DialAppAt is DialApp for an app known to be on one loopback address.
+func DialAppAt(timeout time.Duration, host string, port int) (net.Conn, error) {
 	var dialer net.Dialer
-	return dialLocalBackend(timeout, port, dialer.DialContext)
+	return dialLocalBackend(timeout, host, port, dialer.DialContext)
 }
 
 func jitter(d, ceiling time.Duration) time.Duration {

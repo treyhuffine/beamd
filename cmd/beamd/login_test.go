@@ -11,6 +11,7 @@ import (
 
 	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/devicecode"
+	"github.com/dynamismlabs/beamd/internal/localapp"
 )
 
 // fakeWebApp hands out logins and approves them once approved is set.
@@ -35,8 +36,19 @@ func fakeWebApp(t *testing.T) (server string, approved *atomic.Bool, started *at
 			VerificationURIComplete: srv.URL + "/device?user_code=ABCD-2345",
 		})
 	})
-	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		var asked struct {
+			DeviceCode string `json:"device_code"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
 		switch {
+		case asked.DeviceCode == "from-the-website":
+			_ = json.NewEncoder(w).Encode(devicecode.TokenResponse{
+				AccessToken: "one-time", Edge: "edge.example.com",
+				Scopes: []devicecode.Scope{{Slug: "acme", Role: "owner"}},
+			})
+		case asked.DeviceCode != "dc":
+			_ = json.NewEncoder(w).Encode(devicecode.TokenResponse{Error: "expired_token"})
 		case !approved.Load():
 			_ = json.NewEncoder(w).Encode(devicecode.TokenResponse{Error: "authorization_pending"})
 		case redeemed.Swap(true):
@@ -81,6 +93,37 @@ func TestApprove_FinishesInALaterCommand(t *testing.T) {
 	}
 	if loadPending(server) != nil {
 		t.Error("the finished login is still waiting on disk")
+	}
+}
+
+// Someone who copied a command with a code from the website was logged in there,
+// so nobody has to approve anything.
+func TestMustApprove_TakesACodeFromTheWebsite(t *testing.T) {
+	server, _, started := fakeWebApp(t)
+	if _, _, err := approve(server, true, "open your link"); err != nil { // an earlier try, never approved
+		t.Fatal(err)
+	}
+	acct := mustApprove(server, "open your link", "from-the-website", true)
+	if acct == nil || acct.Token != "one-time" || acct.DefaultScope != "acme" || acct.Server != "edge.example.com:443" {
+		t.Fatalf("account = %+v", acct)
+	}
+	if n := started.Load(); n != 1 {
+		t.Errorf("asked for %d approvals, want none for the code", n-1)
+	}
+	if loadPending(server) != nil {
+		t.Error("the earlier login is still waiting on disk")
+	}
+}
+
+// A code that was used or is too old isn't a dead end.
+func TestMustApprove_FallsBackToAnApproval(t *testing.T) {
+	server, approved, _ := fakeWebApp(t)
+	if _, _, err := approve(server, true, "open your link"); err != nil {
+		t.Fatal(err)
+	}
+	approved.Store(true)
+	if acct := mustApprove(server, "open your link", "used-already", true); acct == nil || acct.Token != "tok" {
+		t.Errorf("account = %+v, want the approved one", acct)
 	}
 }
 
@@ -163,13 +206,13 @@ func TestCheckApp(t *testing.T) {
 	}
 	closed := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
-	if got := checkApp(closed, host); !strings.Contains(got, "nothing is answering") {
+	if got := checkApp(localapp.Listener{Port: closed}, host); !strings.Contains(got, "nothing is answering") {
 		t.Errorf("no app: %q", got)
 	}
 
 	var asked string
 	ok := serve(func(w http.ResponseWriter, r *http.Request) { asked = r.Host })
-	if got := checkApp(ok, host); got != "" {
+	if got := checkApp(localapp.Listener{Port: ok}, host); got != "" {
 		t.Errorf("working app: %q", got)
 	}
 	if asked != host {
@@ -180,12 +223,12 @@ func TestCheckApp(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`Blocked request. This host ("` + r.Host + `") is not allowed.`))
 	})
-	if got := checkApp(vite, host); !strings.Contains(got, "beamd run -- ") {
+	if got := checkApp(localapp.Listener{Port: vite}, host); !strings.Contains(got, "\n  beamd run") {
 		t.Errorf("Vite: %q", got)
 	}
 
 	private := serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
-	if got := checkApp(private, host); got != "" {
+	if got := checkApp(localapp.Listener{Port: private}, host); got != "" {
 		t.Errorf("an app's own 403: %q", got)
 	}
 }

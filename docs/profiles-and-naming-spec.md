@@ -42,7 +42,8 @@ result through the same code path (see "Convergence" below).
   (`--from dir`); an explicit literal is `--as`. No `@token` template —
   composition (e.g. `myapp-api`) is just a literal `--as` value.
 - **Default name stays `port`.** Nicer naming is opt-in, so no URL changes
-  out from under anyone.
+  out from under anyone. *(Changed in 0.0.17: the default is the project's
+  folder. A port that already has its background link keeps it.)*
 - **The programmatic path is unaffected.** Automation (Flow) passes
   `--config <path>` + `--as <name>` explicitly and bypasses all of this;
   profiles / `beamd.yaml` / strategies are human-CLI ergonomics. (`--config`
@@ -98,7 +99,7 @@ Precedence: `--as` / `--from` → project `beamd.yaml` → global default → `p
 
 - **`--as <label>`** — an explicit literal label (e.g. `web-api`).
 - **`--from <source>`** — derive the label from a fixed menu:
-  - `port` — the port number (the built-in default)
+  - `port` — the port number
   - `dir` — basename of cwd (covers pwd *and* worktree dirs)
   - `repo` — git repo name (`basename` of `git rev-parse --show-toplevel`)
   - `branch` — current git branch, sanitized (`feat/x` → `feat-x`)

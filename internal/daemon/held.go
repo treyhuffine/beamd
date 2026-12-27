@@ -44,8 +44,8 @@ type Held struct {
 
 // Hold lists a tunnel held by this process. tunnel reports its current state,
 // and closeTunnel takes it offline when someone runs `beamd close`. After that
-// Closed fires and the process should exit.
-func Hold(agentSocket string, tunnel func() ListItem, closeTunnel func()) (*Held, error) {
+// Closed fires and the process should exit. visits answers `beamd logs`.
+func Hold(agentSocket string, tunnel func() ListItem, closeTunnel func(), visits *Visits) (*Held, error) {
 	if agentSocket == "" {
 		return nil, errors.New("no agent socket path")
 	}
@@ -71,6 +71,7 @@ func Hold(agentSocket string, tunnel func() ListItem, closeTunnel func()) (*Held
 		item.Foreground = true
 		writeJSON(w, http.StatusOK, []ListItem{item})
 	})
+	mux.HandleFunc("GET /visits", visits.serve)
 	mux.HandleFunc("POST /close", func(w http.ResponseWriter, r *http.Request) {
 		var req CloseRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

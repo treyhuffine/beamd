@@ -14,6 +14,7 @@ import (
 	"io"
 
 	"github.com/dynamismlabs/beamd/internal/daemon"
+	"github.com/dynamismlabs/beamd/internal/naming"
 )
 
 const ProtocolVersion = "2024-11-05"
@@ -50,7 +51,10 @@ type Server struct {
 	// UpdateNotice returns what to tell the agent when latest is a newer beamd
 	// than this one, or "".
 	UpdateNotice func(latest string) string
-	session      *Session
+	// DefaultName names a link the agent didn't name, with a spare for when that
+	// name is taken.
+	DefaultName func(port int) (name, spare string)
+	session     *Session
 }
 
 // Session is the background agent the tools work through, and who it acts as.
@@ -139,7 +143,7 @@ func tools() []map[string]any {
 					},
 					"name": map[string]any{
 						"type":        "string",
-						"description": "Optional subdomain label (RFC 1123). Defaults to the port number.",
+						"description": "Optional name for the link, which becomes the start of its address. Defaults to the project's folder, with the package and the worktree's branch where there are several.",
 					},
 				},
 				"required": []string{"port"},
@@ -205,7 +209,11 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Port < 1 || a.Port > 65535 {
 			return toolError("port must be 1..65535"), nil
 		}
-		resp, err := lc.Open(ctx, a.Port, a.Name, scope)
+		name, spare := naming.LabelFromText(a.Name), ""
+		if name == "" && s.DefaultName != nil {
+			name, spare = s.DefaultName(a.Port)
+		}
+		resp, err := lc.OpenNamed(ctx, daemon.OpenRequest{Port: a.Port, Name: name, Scope: scope}, spare)
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
@@ -226,7 +234,7 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if a.Name == "" {
 			return toolError("name is required"), nil
 		}
-		if _, err := daemon.CloseAny(ctx, lc.Socket(), a.Name, "", scope); err != nil {
+		if _, err := daemon.CloseAny(ctx, lc.Socket(), naming.LabelFromText(a.Name), "", scope); err != nil {
 			return toolError(err.Error()), nil
 		}
 		return toolText("ok"), nil

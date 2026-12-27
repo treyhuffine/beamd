@@ -11,16 +11,17 @@ import (
 	"time"
 
 	"github.com/dynamismlabs/beamd/internal/client"
+	"github.com/dynamismlabs/beamd/internal/localapp"
 )
 
 // A link can be live and still show an error, and the two usual reasons are
 // invisible from the terminal: nothing listens on the port, or a dev server
 // refuses names it doesn't know. checkApp asks the app the way a visitor would
 // and returns what to tell the user, "" when the app is fine or just slow.
-func checkApp(port int, host string) string {
-	conn, err := client.DialApp(time.Second, port)
+func checkApp(app localapp.Listener, host string) string {
+	conn, err := client.DialAppAt(time.Second, app.Host, app.Port)
 	if err != nil {
-		return fmt.Sprintf("nothing is answering on port %d yet. The link works as soon as your app runs there.", port)
+		return fmt.Sprintf("nothing is answering on port %d yet. The link works as soon as your app runs there.", app.Port)
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
@@ -47,7 +48,7 @@ func checkApp(port int, host string) string {
 	}
 	return fmt.Sprintf(`your dev server refuses visitors from %s. Stop both and let Beamd start it with the right settings:
 
-  %s run -- <your dev server, like npx vite>`, host, self())
+  %s run`, host, self())
 }
 
 // refusesHost recognizes the pages Vite and webpack answer an unknown name with.

@@ -187,6 +187,7 @@ type Session struct {
 type Route struct {
 	session *Session
 	name    string
+	primary string // the host its owner was given; the others are aliases
 }
 
 type streamLease struct {
@@ -1530,7 +1531,7 @@ func (e *Edge) register(sess *Session, name string) (string, *proto.Error) {
 	}
 
 	for _, h := range hosts {
-		e.routes[h] = &Route{session: sess, name: name}
+		e.routes[h] = &Route{session: sess, name: name, primary: primary}
 	}
 	e.returning.arrived(hosts)
 	sess.mu.Lock()
@@ -1757,6 +1758,12 @@ func (e *Edge) handler(w http.ResponseWriter, r *http.Request) {
 		// host, fall through to normal routing.
 		if e.isBaseHost(r.Host) {
 			e.handleMetrics(w, r)
+			return
+		}
+	case openLinksPath:
+		// Only for the control plane, and never on a tunnel's own hostname.
+		if e.hostnames != nil && e.hostnames.secret != "" && e.isBaseHost(r.Host) {
+			e.handleOpenLinks(w, r)
 			return
 		}
 	case "/.well-known/beam-auth":

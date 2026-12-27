@@ -87,11 +87,11 @@ flat edge, or `*.<slug>.beam.example.com` per developer when you namespace.
 (`beamd open`). Pick whichever install fits:
 
 ```
-# npm (no Go toolchain needed; great for bundling into a Node app)
-npm i -g @beamd/cli     # installs the `beamd` command; or ad-hoc: npx @beamd/cli <cmd>
-
-# Without Node (macOS and Linux)
+# macOS and Linux
 curl -fsSL https://www.beamd.ai/install.sh | sh
+
+# npm (also for bundling into a Node app)
+npm i -g @beamd/cli     # or without installing: npx @beamd/cli <cmd>
 
 # Docker (for running the edge)
 docker pull ghcr.io/treyhuffine/beamd:latest
@@ -194,7 +194,7 @@ On the hosted service, one command is the whole setup:
 
 ```
 npx @beamd/cli open 3000
-# → https://3000-acme.beamd.run
+# → https://my-app-acme.beamd.run
 ```
 
 The first time, a page opens in your browser where you approve the computer and,
@@ -217,7 +217,9 @@ on the port, `beamd open` says so, and a visitor with a browser sees a page that
 says the app isn't running instead of a bare error.
 
 By default `open` runs in the **foreground** and holds the tunnel until you
-press Ctrl-C, close the terminal or stop the command any other way.
+press Ctrl-C, close the terminal or stop the command any other way. It prints
+each visit as it comes in, except for scripts, styles, images and fonts that
+loaded fine. `--quiet` turns that off.
 
 Add **`-d` / `--detach`** for a link that stays open until you run `beamd close
 <name>`. A background agent holds it, under systemd on Linux and launchd on
@@ -235,7 +237,8 @@ its links back with the same URLs. Your app has to be running for them to work.
 
 `beamd list` shows every tunnel your account has open on this computer, and
 `beamd close` closes any of them. For one in a terminal, that stops the command
-too. Both kinds survive network blips: the client reconnects and replays your
+too. `beamd logs [name]` shows the last 200 visits to them, and `-f` keeps watching.
+Visits are only kept in memory, without the part of an address after `?`. Both kinds survive network blips: the client reconnects and replays your
 registrations.
 
 A self-hosted/pasted-token account defaults to `tcp`. A hosted device-login
@@ -280,18 +283,31 @@ updates by itself. `npx @beamd/cli@latest` is always the newest version.
 
 ### Naming the tunnel
 
-The subdomain label defaults to the port number. Set it explicitly, or
-derive it from your project:
+A link is named after your project:
+
+| Where you are | Name |
+| --- | --- |
+| `~/code/my-app` | `my-app` |
+| `~/code/my-app/apps/web`, with its own `package.json` | `my-app-web` |
+| a git worktree of `my-app` on the branch `ada/fix-login` | `my-app-fix-login` |
+
+A second app in the same place gets the port added (`my-app-3001`), and outside a
+project, as in your home folder, the name is the port. Set it explicitly, or derive
+it another way:
 
 ```
-beamd open 3001 --as api      # literal label  → api.<base>
-beamd open 3001 --from dir     # derive it      → <cwd-name>.<base>
+beamd open 3001 --as api       # → api.<base>
+beamd open 3001 --as "My App"  # → my-app.<base>
+beamd open 3001 --from port    # → 3001.<base>
 ```
 
-`--from` sources: `port` (default), `dir` (folder name), `repo` (git repo
+`--name` is the same as `--as`.
+
+`--from` sources: `port`, `dir` (folder name), `repo` (git repo
 name), `branch` (current git branch), `worktree` (`<branch>-<repo>` when in a
 linked git worktree on a non-`main`/`master` branch, else the repo name).
-`--as` (literal) wins if you pass both.
+`--as` (literal) wins if you pass both. To name every link after its port, put
+`defaults: {from: port}` in `~/.beamd/config`.
 
 ### Accounts — many edges, no logout churn
 
@@ -363,23 +379,39 @@ beamd open         # in this repo, lists the services to pick from
 The service name becomes the label (override with `--as`). `beamd link
 --services api=3000,web=8080` writes the block for you.
 
-### Wrap a command (`beamd run`)
-
-Run a dev server and expose it in one step — picks a free port, sets `$PORT`,
-waits for it to listen, opens the tunnel, and tears everything (tunnel +
-process tree) down on exit:
+### Start an app and open its link (`beamd run`)
 
 ```
-beamd run -- npm run dev       # name from beamd.yaml / --from / port
-beamd run api -- npm run dev    # explicit name
+beamd run                      # the dev script in package.json
+beamd run dev:web              # another script
+beamd run next dev             # any command
+beamd run --as api go run .    # with a name you choose
 ```
 
-`run` resolves the edge + scope + name exactly like `open` (accounts, `beamd.yaml`,
-`--as` / `--from`) and makes **any** framework reachable through the tunnel:
-it sets `$BEAMD_URL` (the public URL, for OAuth callbacks / absolute links),
-injects the allowed-host env so Vite/Next don't reject the tunnel domain,
-adds `--port` / `--host` for frameworks that ignore `$PORT` (Vite, Astro,
-Angular, …), and resolves project-local binaries via `node_modules/.bin`.
+It finds the port by looking at what the command opened, so it doesn't matter
+which one your app uses or what else runs on port 3000. Next.js, Vite and other dev
+servers that look for a free port themselves keep their usual one. Anything else gets
+a port in `$PORT` that stays the same for the project. `--port 4000` sets it yourself.
+A script that starts several apps gets the link for the website, and `run` lists
+the others.
+
+It works in a `package.json` script, so `npm run dev` always comes with a link:
+
+```json
+"dev": "beamd run next dev"
+```
+
+There the app starts even when a link isn't possible: offline, in CI, or on the
+computer of someone who doesn't use Beamd. `BEAMD=0 npm run dev` leaves the link out.
+
+`run` also sets `$BEAMD_URL` to the public URL, allows the link's address in Vite,
+and finds programs in `node_modules/.bin`. Ctrl-C closes the link and stops
+everything the command started.
+
+### Open the app that's running
+
+`beamd open` without a port opens the app that runs from the folder you're in. With
+several it asks which one, and it never opens a helper of your editor or a database.
 
 ### MCP server (AI agents)
 

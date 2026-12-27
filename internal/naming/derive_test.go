@@ -1,6 +1,7 @@
 package naming
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -99,5 +100,81 @@ func mustGit(t *testing.T, dir string, args ...string) {
 		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func TestProjectLabel(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "ada")
+	t.Setenv("HOME", home)
+	code := filepath.Join(home, "code")
+	repo := filepath.Join(code, "My Shop")
+	for _, dir := range []string{filepath.Join(repo, "apps", "web", "src"), filepath.Join(repo, "docs"), filepath.Join(home, "notes")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, dir := range []string{repo, filepath.Join(repo, "apps", "web")} {
+		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-q", "-m", "first")
+	// A folder named after a city and a branch named after the work, the way
+	// Conductor does it.
+	git("worktree", "add", "-q", filepath.Join(code, "workspaces", "tokyo"), "-b", "ada/fix-login")
+	git("worktree", "add", "-q", filepath.Join(code, "my-shop-cart"), "-b", "my-shop-cart")
+	git("worktree", "add", "-q", "--detach", filepath.Join(code, "my-shop-review"))
+	bare := filepath.Join(code, "site", ".bare")
+	git("clone", "-q", "--bare", repo, bare)
+	git("-C", bare, "worktree", "add", "-q", filepath.Join(code, "site", "dark"), "-b", "dark-mode")
+
+	for dir, want := range map[string]string{
+		repo:                               "my-shop",
+		filepath.Join(repo, "docs"):        "my-shop",
+		filepath.Join(repo, "apps", "web"): "my-shop-web",
+		filepath.Join(repo, "apps", "web", "src"):                 "my-shop-web",
+		filepath.Join(code, "workspaces", "tokyo"):                "my-shop-fix-login",
+		filepath.Join(code, "workspaces", "tokyo", "apps", "web"): "my-shop-web-fix-login",
+		filepath.Join(code, "my-shop-cart"):                       "my-shop-cart",
+		filepath.Join(code, "my-shop-review"):                     "my-shop-review",
+		filepath.Join(code, "site", "dark"):                       "site-dark-mode",
+		filepath.Join(home, "notes"):                              "notes",
+		home:                                                      "",
+		os.TempDir():                                              "",
+		"/":                                                       "",
+	} {
+		if got := ProjectLabel(dir); got != want {
+			t.Errorf("ProjectLabel(%q) = %q, want %q", dir, got, want)
+		}
+	}
+	long := filepath.Join(home, strings.Repeat("long-", 20))
+	if got := ProjectLabel(long); len(got) > projectLabelMax || ValidateLabel(got) != nil {
+		t.Errorf("a long folder gave %q", got)
+	}
+}
+
+func TestLabelFromText(t *testing.T) {
+	for name, want := range map[string]string{
+		"web":                      "web",
+		"a--b":                     "a--b",
+		"Dushanbe":                 "dushanbe",
+		"My App":                   "my-app",
+		"feature/Login_page":       "feature-login-page",
+		"--":                       "",
+		strings.Repeat("long", 20): Sanitize(strings.Repeat("long", 20)),
+	} {
+		if got := LabelFromText(name); got != want {
+			t.Errorf("LabelFromText(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
