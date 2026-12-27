@@ -37,10 +37,10 @@ func runCmd(args []string) {
 	flags, name, words, literal := splitRunArgs(args, valueFlags)
 
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	asFlag := fs.String("as", name, "name for the link (defaults to the project's folder)")
+	asFlag := fs.String("as", name, "name for the link (default: your project)")
 	fs.StringVar(asFlag, "name", name, "same as --as")
 	fromFlag := fs.String("from", "", "derive the name from: port | dir | repo | branch | worktree")
-	portFlag := fs.Int("port", 0, "port your app should use, passed to it as $PORT (default: a free one)")
+	portFlag := fs.Int("port", 0, "port your app should use, passed to it as $PORT (default: its usual one)")
 	jsonOut := fs.Bool("json", false, "print one JSON object describing the link, and nothing else")
 	code := addCodeFlag(fs)
 	insecure := fs.Bool("insecure", false, "skip edge TLS verification (self-signed dev edges only)")

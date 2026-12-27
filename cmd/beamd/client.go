@@ -91,7 +91,7 @@ type openResult struct {
 
 func openCmd(args []string) {
 	fs := flag.NewFlagSet("open", flag.ExitOnError)
-	asFlag := fs.String("as", "", "name for the link (defaults to the project's folder)")
+	asFlag := fs.String("as", "", "name for the link (default: your project)")
 	fs.StringVar(asFlag, "name", "", "same as --as")
 	fromFlag := fs.String("from", "", "derive the name from: port | dir | repo | branch | worktree")
 	portFlag := fs.Int("port", 0, "port your app is on (or say it without the flag: beamd open 3000)")

@@ -5,6 +5,8 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-26
+
 ### Added
 
 - **`beamd run` on its own starts your project's dev script** and opens its link.
@@ -42,10 +44,13 @@ All notable changes to beamd are documented here. The format is based on
 - **Links are named after your project instead of the port**: the top folder of its
   git repository, or the folder you're in. A package in a monorepo and a linked
   worktree add theirs, as in `my-app-web` and `my-app-fix-login`. A second app in the
-  same place gets the port added, as in `my-app-3001`. Outside a project the name is still the port. A
-  background link that has its port as its name keeps it. `defaults: {from: port}` in
-  `~/.beamd/config` brings the old names back.
+  same place gets the port added, as in `my-app-3001`. Outside a project the name is
+  still the port. A background link that has its port as its name keeps it.
+  `defaults: {from: port}` in `~/.beamd/config` brings the old names back.
 - Names are cleaned up instead of refused: `--as "My App"` becomes `my-app`.
+- For Next.js, `beamd run` suggests an `allowedDevOrigins` line that reads the link's
+  host from `BEAMD_URL`. It fits every branch and everyone on the project, and it
+  allows that link only, where `*.beamd.run` would allow every link on the server.
 - `beamd open` says that `-d` keeps the link open in the background.
 - A hosted edge notices a renamed workspace or a new custom domain within 15 seconds
   instead of 5 minutes. When its control plane doesn't answer, it keeps the
@@ -57,6 +62,8 @@ All notable changes to beamd are documented here. The format is based on
   from the terminal, and the system suspended them for it.
 - When two apps have the same port, one on `127.0.0.1` and one on `::1`, the link
   goes to the one from your project instead of always to the first.
+- `beamd run` opens the link for apps that refuse requests to `localhost`, such as
+  Django with its own `ALLOWED_HOSTS`.
 
 ## [0.0.16] - 2026-12-26
 
