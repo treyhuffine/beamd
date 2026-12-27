@@ -73,18 +73,18 @@ func TestInjectFrameworkFlags(t *testing.T) {
 
 func TestNextHint(t *testing.T) {
 	dir := t.TempDir()
-	hint := nextAllowedOriginsHint([]string{"npm", "run", "dev", "next", "dev"}, ".beamd.run", dir)
-	if !strings.Contains(hint, `allowedDevOrigins: ["*.beamd.run"]`) {
+	hint := nextAllowedOriginsHint([]string{"npm", "run", "dev", "next", "dev"}, dir)
+	if !strings.Contains(hint, `allowedDevOrigins: [new URL(process.env.BEAMD_URL`) {
 		t.Errorf("next hint missing detail: %q", hint)
 	}
-	if h := nextAllowedOriginsHint([]string{"vite"}, ".beamd.run", dir); h != "" {
+	if h := nextAllowedOriginsHint([]string{"vite"}, dir); h != "" {
 		t.Errorf("non-next should produce no hint, got %q", h)
 	}
 	config := []byte("export default { allowedDevOrigins: [\"*.beamd.run\"] }")
 	if err := os.WriteFile(filepath.Join(dir, "next.config.ts"), config, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if h := nextAllowedOriginsHint([]string{"next", "dev"}, ".beamd.run", dir); h != "" {
+	if h := nextAllowedOriginsHint([]string{"next", "dev"}, dir); h != "" {
 		t.Errorf("a project that has the setting still got %q", h)
 	}
 }

@@ -36,8 +36,8 @@ A scope's **hostname set** is the union of:
 Exactly one host is `primary`. **One resolver renders it; one resolver routes the
 set.** Slug rename (§5), shape migration (§6), and custom domains (§8) then become
 the *same operation*: add a host to the set, optionally flip primary, and **never
-*release* the old one** (anti-takeover). A name can change once every 90 days, which
-keeps the set bounded (§5).
+*release* the old one** (anti-takeover). A name can change twice, which keeps the
+set bounded (§5).
 
 ## 2. What exists today
 
@@ -141,8 +141,9 @@ shared **alias-aware `claimed_slug → org`** resolver (the request-events
   (`claimed_slug[oldSlug].organizationId = org`) and routes as an alias for good.
   *(Until December 2026 it was tombstoned at the next rename after 90 days. That
   would have broken shared links, and every CLI login that saved the old slug as its
-  default.)* A name can change once every 90 days, which bounds `scopeSlugs` and
-  keeps anyone from collecting names. The owner can go back to an old one.
+  default.)* A name can change twice, then the owner emails us, which bounds
+  `scopeSlugs` and keeps anyone from collecting names. Going back to an old one
+  doesn't count.
 - **Claim safety (self-guarding upsert):** the `claimed_slug` insert must assert
   reclaim rights in its *own* conflict clause — `onConflictDoUpdate(… where
   claimedByUserId = ownerUserId OR organizationId IS NULL)`, 0 rows → `SlugTakenError`.

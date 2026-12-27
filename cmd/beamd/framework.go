@@ -173,8 +173,11 @@ func augmentPath(cwd string) string {
 // nextAllowedOriginsHint returns what to add to the Next.js config when the
 // command starts its dev server, whose allowed origins can't come from the
 // environment. It's "" for anything else and for a project that has them.
-// siblings is the parent of the link's host, so one line covers every link.
-func nextAllowedOriginsHint(command []string, siblings, cwd string) string {
+//
+// The line reads the link's host from $BEAMD_URL, so it can be committed: it fits
+// every branch and everyone on the team. "*.beamd.run" would too, but it lets in
+// other people's links, which is what Next.js has the list against.
+func nextAllowedOriginsHint(command []string, cwd string) string {
 	if !slices.ContainsFunc(command, func(word string) bool { return filepath.Base(word) == "next" }) {
 		return ""
 	}
@@ -184,8 +187,8 @@ func nextAllowedOriginsHint(command []string, siblings, cwd string) string {
 			return ""
 		}
 	}
-	return fmt.Sprintf("beamd: for hot reload through the link, add this to your Next.js config:\n"+
-		"      allowedDevOrigins: [%q]\n", "*"+siblings)
+	return "beamd: for hot reload through the link, add this to your Next.js config:\n" +
+		"      allowedDevOrigins: [new URL(process.env.BEAMD_URL ?? \"http://localhost\").hostname],\n"
 }
 
 // hasFlag reports whether args already contains --<name> in either the

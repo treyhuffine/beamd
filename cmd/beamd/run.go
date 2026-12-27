@@ -146,7 +146,7 @@ func runCmd(args []string) {
 		// Make the $PORT-ignorers use it too.
 		cmd.args, _ = injectFrameworkFlags(cmd.args, port)
 	}
-	if hint := nextAllowedOriginsHint(cmd.words(), siblings, cwd); hint != "" && !*jsonOut {
+	if hint := nextAllowedOriginsHint(cmd.words(), cwd); hint != "" && !*jsonOut {
 		fmt.Fprintln(os.Stderr, hint)
 	}
 
