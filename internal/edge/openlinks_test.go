@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/dynamismlabs/beamd/internal/config"
 )
@@ -50,5 +51,39 @@ func TestOpenLinks(t *testing.T) {
 	// On a link's own host the path belongs to the app behind it.
 	if w := ask("gone-acme.beamd.test", "s3cret", "acme-id"); w.Code == http.StatusOK {
 		t.Errorf("on a tunnel's host: %d %s", w.Code, w.Body)
+	}
+}
+
+// A renamed workspace gets its new name soon, and one whose control plane is
+// down keeps the addresses it had.
+func TestHostnames_AreFreshAndSurviveAnOutage(t *testing.T) {
+	answer := `{"primary_slug":"acme","slugs":["acme"]}`
+	up := true
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer control.Close()
+	c := hostnamesClientAt(control.URL, "s3cret")
+	if c.ttl > 30*time.Second {
+		t.Errorf("a new name would take %s to count", c.ttl)
+	}
+	c.ttl = 0
+	if got := c.get("acme"); got == nil || got.PrimarySlug != "acme" {
+		t.Fatalf("hostnames = %+v", got)
+	}
+	answer = `{"primary_slug":"acmeinc","slugs":["acmeinc","acme"]}`
+	if got := c.get("acme"); got == nil || got.PrimarySlug != "acmeinc" {
+		t.Errorf("after a rename = %+v", got)
+	}
+	up = false
+	if got := c.get("acme"); got == nil || len(got.Slugs) != 2 {
+		t.Errorf("during an outage = %+v, want the last ones it knew", got)
+	}
+	if got := c.get("unknown"); got != nil {
+		t.Errorf("hostnames of a workspace it never saw = %+v", got)
 	}
 }

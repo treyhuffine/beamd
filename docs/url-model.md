@@ -30,16 +30,14 @@ A scope's **hostname set** is the union of:
 - **default-shape host(s)** — derived from each slug it owns, in the configured
   shape (`<name>-<slug>.<base>` hyphen, `<name>.<slug>.<base>` subdomain).
 - **retained alias slugs** — previous slugs after a rename. **Owned forever**
-  (never re-bound to another owner); **routed for a grace window, then tombstoned**
-  (owned-but-dark) — §5.
+  (never re-bound to another owner) and routed for good — §5.
 - **verified custom domains** — the customer's own domain, §8.
 
 Exactly one host is `primary`. **One resolver renders it; one resolver routes the
 set.** Slug rename (§5), shape migration (§6), and custom domains (§8) then become
 the *same operation*: add a host to the set, optionally flip primary, and **never
-*release* the old one** — ownership is forever (anti-takeover), while *routing* an
-alias lasts a grace window then tombstones (§5). Distinguishing "owned forever"
-from "routed forever" is what keeps the set bounded.
+*release* the old one** (anti-takeover). A name can change once every 90 days, which
+keeps the set bounded (§5).
 
 ## 2. What exists today
 
@@ -129,7 +127,7 @@ Mutation `organizations.rename(orgId, newSlug)`:
 1. `slugStatus(newSlug, ownerUserId)` must be available; owner-only.
 2. `provisionDNS(newSlug)` (no-op unless `subdomain` shape).
 3. Insert `claimed_slug[newSlug]` bound to the org; **keep `claimed_slug[oldSlug]`
-   bound** (the alias — routed until tombstoned; see lifecycle below).
+   bound** (the alias; see lifecycle below).
 4. Set `organization.slug = newSlug`.
 
 Result: `scopeSlugs(org) = [newSlug, oldSlug]`; the edge registers tunnels under
@@ -139,24 +137,19 @@ shared **alias-aware `claimed_slug → org`** resolver (the request-events
 [`request-events-spec.md`](request-events-spec.md) §5.2,
 [`implementation-plan.md`](implementation-plan.md) "shared seam").
 
-- **Alias lifecycle — ownership is permanent, routing is not.** On rename the old
-  slug stays bound (`claimed_slug[oldSlug].organizationId = org`) and routes as an
-  alias — serve-identical, or **301 → primary**. After a **grace window** (default
-  90 days) **tombstone** it: null `organizationId` (keep `claimedByUserId`) so the
-  slug leaves the routed set — the old URL stops resolving (**404 by default**, since
-  the edge simply has no route; serve **410 Gone** only if `resolve-host` returns a
-  `tombstoned` marker so the edge can tell "retired" from "never existed", §13) —
-  while the slug stays unclaimable by others and reclaimable by the owner. That's the
-  same null-binding state a deleted org leaves, and it bounds `scopeSlugs` + the
-  verify-token set.
+- **Alias lifecycle.** On rename the old slug stays bound
+  (`claimed_slug[oldSlug].organizationId = org`) and routes as an alias for good.
+  *(Until December 2026 it was tombstoned at the next rename after 90 days. That
+  would have broken shared links, and every CLI login that saved the old slug as its
+  default.)* A name can change once every 90 days, which bounds `scopeSlugs` and
+  keeps anyone from collecting names. The owner can go back to an old one.
 - **Claim safety (self-guarding upsert):** the `claimed_slug` insert must assert
   reclaim rights in its *own* conflict clause — `onConflictDoUpdate(… where
   claimedByUserId = ownerUserId OR organizationId IS NULL)`, 0 rows → `SlugTakenError`.
   Today only the `organization.slug` unique insert + the `slugStatus` check gate
   `createWorkspace`; make the upsert *locally* safe so a future reorder can't open a
   TOCTOU takeover. (Flagged at the call site in `provisioning.ts`.)
-- **Personal usernames** stay immutable for now (identity-grade; the onboarding
-  "email support to change" note). Same mechanism if/when enabled.
+- **Personal usernames** change the same way, on every plan.
 - **Security:** never-release = no app-layer subdomain takeover — an attacker
   can't claim a freed `acme` and inherit its stale links/webhooks. The ledger
   already guarantees ownership; this spec adds *routing* for bound aliases and
@@ -488,11 +481,6 @@ export const hostBinding = pgTable("host_binding", {
 
 **Still open:**
 
-- §5 alias policy: serve-identical vs 301-to-primary; grace-window length; and the
-  post-tombstone response — **404** (zero-effort; the host is just gone from the set)
-  vs **410 Gone** (needs `resolve-host` to return a `tombstoned` marker so the edge
-  can distinguish retired from never-existed). Don't over-build it.
-- Personal-username rename: enable or keep immutable.
 - Plan caps: how many custom domains per tier.
 - Apex support priority (`acme.com` with no subdomain — needs A/ALIAS + a
   single-host binding; v1 could be subdomain-only).

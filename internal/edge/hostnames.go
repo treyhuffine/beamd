@@ -38,7 +38,7 @@ type scopeDomain struct {
 type hostnamesClient struct {
 	url    string
 	secret string
-	ttl    time.Duration
+	ttl    time.Duration // short, so a new name or domain counts right away
 	client *http.Client
 
 	mu    sync.Mutex
@@ -74,7 +74,7 @@ func hostnamesClientAt(url, secret string) *hostnamesClient {
 	return &hostnamesClient{
 		url:    url,
 		secret: secret,
-		ttl:    5 * time.Minute,
+		ttl:    15 * time.Second,
 		client: &http.Client{Timeout: 5 * time.Second},
 		cache:  make(map[string]hostnamesEntry),
 
@@ -122,22 +122,25 @@ func (c *hostnamesClient) announce(slug, name, host string) {
 	}()
 }
 
-// get returns the scope's hostnames (cached ~5min), or nil on any failure — the
-// caller then falls back to the single default host (fail-soft).
+// get returns the scope's hostnames, cached long enough for an agent that brings
+// many links back at once. When the control plane doesn't answer it returns the
+// last ones it knew, or nil — the caller then falls back to the single default
+// host (fail-soft).
 func (c *hostnamesClient) get(slug string) *scopeHostnames {
 	c.mu.Lock()
-	if e, ok := c.cache[slug]; ok && time.Since(e.at) < c.ttl {
-		c.mu.Unlock()
-		return e.val
-	}
+	known := c.cache[slug]
 	c.mu.Unlock()
+	if known.val != nil && time.Since(known.at) < c.ttl {
+		return known.val
+	}
 
 	val := c.fetch(slug)
-	if val != nil {
-		c.mu.Lock()
-		c.cache[slug] = hostnamesEntry{val: val, at: time.Now()}
-		c.mu.Unlock()
+	if val == nil {
+		return known.val
 	}
+	c.mu.Lock()
+	c.cache[slug] = hostnamesEntry{val: val, at: time.Now()}
+	c.mu.Unlock()
 	return val
 }
 

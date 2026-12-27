@@ -29,6 +29,9 @@ All notable changes to beamd are documented here. The format is based on
   background link that has its port as its name keeps it. `defaults: {from: port}` in
   `~/.beamd/config` brings the old names back.
 - `beamd open` says that `-d` keeps the link open in the background.
+- A hosted edge notices a renamed workspace or a new custom domain within 15 seconds
+  instead of 5 minutes. When its control plane doesn't answer, it keeps the
+  addresses it knew.
 
 ## [0.0.16] - 2026-12-26
 

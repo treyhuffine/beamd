@@ -90,7 +90,7 @@ flat edge, or `*.<slug>.beam.example.com` per developer when you namespace.
 # macOS and Linux
 curl -fsSL https://www.beamd.ai/install.sh | sh
 
-# npm (Windows too, and for bundling into a Node app)
+# npm (also for bundling into a Node app)
 npm i -g @beamd/cli     # or without installing: npx @beamd/cli <cmd>
 
 # Docker (for running the edge)
