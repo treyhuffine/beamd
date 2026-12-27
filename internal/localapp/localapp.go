@@ -4,6 +4,7 @@ package localapp
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -171,7 +172,7 @@ func realPath(p string) string {
 type answer int
 
 const (
-	nothing   answer = iota // no web server, or a debugger's
+	nothing   answer = iota // no web server, or one that a link can't use
 	other                   // a web server without pages, like an API
 	errorPage               // a page that says something is wrong or missing
 	page
@@ -200,14 +201,22 @@ func ask(ctx context.Context, l Listener) answer {
 	defer func() { _ = resp.Body.Close() }()
 	html := strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")
 	switch code := resp.StatusCode; {
-	case code == http.StatusBadRequest:
-		return nothing // what Node's debugger says to anything but a debugger
+	case code == http.StatusBadRequest && refusesUs(resp.Body):
+		return nothing
 	case code >= 300 && code < 400, html && code < 300:
 		return page
 	case html:
 		return errorPage
 	}
 	return other
+}
+
+// refusesUs recognizes servers that aren't for a plain request: Node's debugger and
+// ones that only speak HTTPS. Django has the same status for a host it doesn't know,
+// and its link can still work.
+func refusesUs(body io.Reader) bool {
+	b, _ := io.ReadAll(io.LimitReader(body, 4096))
+	return strings.Contains(string(b), "WebSockets request was expected") || strings.Contains(string(b), "HTTPS")
 }
 
 // Websites returns the listeners that answer most like a website, by port, and

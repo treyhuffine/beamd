@@ -9,12 +9,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 )
 
 // serve answers on address with a status and type, and returns the port.
-func serve(t *testing.T, address string, status int, contentType string) int {
+func serve(t *testing.T, address string, status int, contentType string, body ...string) int {
 	t.Helper()
+	text := strings.Join(append(body, "hi"), " ")
 	ln, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Skipf("can't listen on %s: %v", address, err)
@@ -22,7 +24,7 @@ func serve(t *testing.T, address string, status int, contentType string) int {
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", contentType)
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, "hi")
+		_, _ = io.WriteString(w, text)
 	})}
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })
@@ -103,7 +105,9 @@ func TestWebsites(t *testing.T) {
 	moved := at(serve(t, "127.0.0.1:0", 307, ""))
 	api := at(serve(t, "127.0.0.1:0", 200, "application/json"))
 	missing := at(serve(t, "127.0.0.1:0", 404, "text/html"))
-	debugger := at(serve(t, "127.0.0.1:0", 400, "text/html"))
+	debugger := at(serve(t, "127.0.0.1:0", 400, "text/html", "WebSockets request was expected"))
+	https := at(serve(t, "127.0.0.1:0", 400, "text/html", "The plain HTTP request was sent to HTTPS port"))
+	django := at(serve(t, "127.0.0.1:0", 400, "text/html", "DisallowedHost at /"))
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +123,8 @@ func TestWebsites(t *testing.T) {
 		"a redirect is a page":        {[]Listener{moved, api}, []Listener{moved}, true},
 		"a missing page beats an API": {[]Listener{api, missing}, []Listener{missing}, false},
 		"an API alone":                {[]Listener{debugger, api, gone}, []Listener{api}, false},
-		"nothing":                     {[]Listener{debugger, gone}, nil, false},
+		"nothing":                     {[]Listener{debugger, https, gone}, nil, false},
+		"an unknown host":             {[]Listener{debugger, django}, []Listener{django}, false},
 		"two pages":                   {[]Listener{page, moved}, []Listener{page, moved}, true},
 	} {
 		got, pages := Websites(context.Background(), tc.in)
