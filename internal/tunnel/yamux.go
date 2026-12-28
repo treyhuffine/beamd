@@ -32,6 +32,10 @@ const (
 	// peer discard response bytes already accepted into its receive buffer.
 	streamCloseTimeout      = 5 * time.Minute
 	streamCompletionTimeout = streamCloseTimeout + time.Second
+	// Some networks close a connection once nothing has arrived from the server
+	// for 20 seconds. The client's heartbeats don't help there, because the edge
+	// doesn't answer them.
+	quietPingInterval = 10 * time.Second
 )
 
 // YamuxConfig is the single Part B yamux configuration used by both roles.
@@ -129,7 +133,28 @@ func newYamuxSession(conn net.Conn, windowBytes uint32, server bool) (*YamuxSess
 	}
 	s.raw = raw
 	go s.watch()
+	if server {
+		go s.pingEvery(quietPingInterval)
+	}
 	return s, nil
+}
+
+// pingEvery sends bytes both ways, so a network doesn't take a quiet session for
+// an unused one. Every client answers, because yamux itself does. A late or
+// missing answer is ignored: it can be stuck behind bulk data on a healthy
+// session, which is why yamux's own keepalive, which closes the session then, is
+// off. The edge's activity watchdog alone decides when a session is dead.
+func (s *YamuxSession) pingEvery(interval time.Duration) {
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-s.raw.CloseChan():
+			return
+		case <-tick.C:
+			_, _ = s.raw.Ping()
+		}
+	}
 }
 
 func (s *YamuxSession) Kind() Kind { return KindYamux }

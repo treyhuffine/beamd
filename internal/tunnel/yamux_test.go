@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 func newYamuxPair(t *testing.T) (*YamuxSession, *YamuxSession) {
@@ -940,5 +942,114 @@ func awaitClosed(t *testing.T, ch <-chan struct{}, name string) {
 	case <-ch:
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for %s", name)
+	}
+}
+
+// hangUpWhenQuiet is a network that closes the connection once nothing has
+// arrived from the server for quiet. What the client sends doesn't count.
+type hangUpWhenQuiet struct {
+	net.Conn
+	quiet time.Duration
+	timer *time.Timer
+}
+
+func newHangUpWhenQuiet(conn net.Conn, quiet time.Duration) *hangUpWhenQuiet {
+	return &hangUpWhenQuiet{
+		Conn:  conn,
+		quiet: quiet,
+		timer: time.AfterFunc(quiet, func() { _ = conn.Close() }),
+	}
+}
+
+func (c *hangUpWhenQuiet) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.timer.Reset(c.quiet)
+	}
+	return n, err
+}
+
+func TestYamuxServerPingsKeepQuietSessionOpen(t *testing.T) {
+	const quiet = 300 * time.Millisecond
+	for _, tc := range []struct {
+		name  string
+		pings bool
+	}{
+		{"without pings the network hangs up", false},
+		{"with pings it stays open", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			left, right := net.Pipe()
+			client, err := NewYamuxClient(newHangUpWhenQuiet(left, quiet), 0)
+			if err != nil {
+				t.Fatalf("NewYamuxClient: %v", err)
+			}
+			server, err := NewYamuxServer(right, 0)
+			if err != nil {
+				t.Fatalf("NewYamuxServer: %v", err)
+			}
+			t.Cleanup(func() {
+				_ = client.CloseWithError(CloseNormal, "test cleanup")
+				_ = server.CloseWithError(CloseNormal, "test cleanup")
+			})
+			if tc.pings {
+				go server.pingEvery(quiet / 6)
+			}
+			select {
+			case <-client.Done():
+				if tc.pings {
+					t.Fatalf("session closed: %+v", client.CloseInfo())
+				}
+			case <-time.After(4 * quiet):
+				if !tc.pings {
+					t.Fatal("session stayed open, so this test proves nothing")
+				}
+			}
+		})
+	}
+}
+
+func TestYamuxUnansweredPingKeepsSessionOpen(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	var received atomic.Int64
+	go func() {
+		// A client whose answers never arrive.
+		buf := make([]byte, 64)
+		for {
+			n, err := left.Read(buf)
+			received.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	cfg := YamuxConfig(0)
+	cfg.ConnectionWriteTimeout = 20 * time.Millisecond
+	raw, err := yamux.Server(right, cfg)
+	if err != nil {
+		t.Fatalf("yamux.Server: %v", err)
+	}
+	defer raw.Close()
+	stopped := make(chan struct{})
+	s := &YamuxSession{raw: raw, state: newSessionState()}
+	go func() {
+		s.pingEvery(10 * time.Millisecond)
+		close(stopped)
+	}()
+
+	time.Sleep(300 * time.Millisecond)
+	if raw.IsClosed() {
+		t.Fatal("an unanswered ping closed the session")
+	}
+	if got := received.Load(); got < 3*12 {
+		t.Fatalf("got %d bytes, want it to keep pinging", got)
+	}
+	_ = raw.Close()
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("pingEvery kept running after the session closed")
 	}
 }
