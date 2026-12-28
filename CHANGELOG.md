@@ -5,6 +5,14 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Links stay up on networks that close quiet connections.** Some networks hang up
+  when nothing has arrived from the server for 20 seconds. The link dropped each time
+  nobody visited and came back about a second later, all day long. The edge now sends
+  a small signal every 10 seconds. Only the edge has to be updated, every version of
+  the client answers it.
+
 ## [0.0.17] - 2026-12-26
 
 ### Added

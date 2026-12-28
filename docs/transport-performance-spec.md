@@ -708,6 +708,12 @@ mechanism. It is fed by control heartbeats and successful authenticated
 data-stream I/O. Running yamux keepalives as well is redundant and can leave a
 session transport-alive while its control stream is unusable.
 
+The edge still sends a yamux ping every 10 seconds (since 2026-12-28), only to
+keep bytes flowing towards the client. Some networks close a connection once
+nothing has arrived from the server for 20 seconds, and client heartbeats aren't
+answered. The result of the ping is ignored, so it never ends a session and never
+counts as activity.
+
 The 75-second stream-establishment value is the upstream yamux default and is
 distinct from the adapter's caller-visible 60-second `OpenStream` bound.
 yamux starts this timer after sending a stream SYN, waits for the peer's ACK,
