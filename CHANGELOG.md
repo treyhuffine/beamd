@@ -5,6 +5,14 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-29
+
+### Added
+
+- **`npx skills add beamd.ai -g`** teaches your coding agent to use Beamd, in every
+  project. The first link on a computer mentions it, once, unless the skill is already
+  there. The old address of the skill, `treyhuffine/beamd`, keeps working.
+
 ### Fixed
 
 - **Links stay up on networks that close quiet connections.** Some networks hang up

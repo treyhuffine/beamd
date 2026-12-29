@@ -50,15 +50,12 @@ When they've approved it, run this same command again.
 Decide how long the preview needs to work. A detached tunnel forwards
 traffic to an app. It cannot start or restart that app.
 
-- For a handoff, prefer the host's managed preview. In Ri, copy the
-  `preview` entry returned by `get_handoff_context` into `try_it` when
-  available. Ri can restart the configured app when the person opens it.
-  For a standalone demo in Ri, attach the self-contained HTML file.
-- For a direct public URL, confirm the app is intended to be public. Use
-  an existing durable service or run the app under a process supervisor
-  independent of the chat. A terminal job, including one started with
-  `&` or `nohup`, can disappear when the session is cleaned up. Keep
-  private files and unrelated services out of the serving directory.
+- The URL is public, so confirm the app is meant to be. Keep private files
+  and unrelated services out of the serving directory.
+- For a link that has to outlive this chat, use an existing durable service
+  or run the app under a process supervisor independent of the chat. A
+  terminal job, including one started with `&` or `nohup`, can disappear
+  when the session is cleaned up.
 - In a fresh command, open the exact local page on `localhost` and check
   that it serves the intended app. Use `beamd list --json` to reuse an
   existing tunnel only if its destination and scope match.
@@ -209,6 +206,9 @@ Beamd was installed. Every link in the background is unreachable for a few secon
 meanwhile, so don't run it while something depends on one. Versions before 0.0.16
 don't have the command: use `npm install -g @beamd/cli@latest`, then
 `beamd reload`.
+
+`npx skills update beamd -g` updates these instructions, or without `-g` when they
+are in the project.
 
 ## MCP
 
