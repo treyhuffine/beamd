@@ -190,6 +190,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener
 			fmt.Fprintln(os.Stderr, "\nbeamd: this link closes when this command ends. To keep it open, run the same command with -d.")
 		}
 		mentionUpdate(c.LatestVersion())
+		mentionSkill()
 		if show {
 			fmt.Println()
 		}
@@ -265,6 +266,7 @@ func openDetached(tc *tunnelContext, app localapp.Listener, label, spare string,
 		fmt.Println(resp.URL)
 		mentionOtherLinks(ctx, lc, resp)
 		mentionUpdate(resp.LatestVersion)
+		mentionSkill()
 	}
 	reportApp(checkApp(app, hostOf(resp.URL)))
 }

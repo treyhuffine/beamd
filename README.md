@@ -413,16 +413,30 @@ everything the command started.
 `beamd open` without a port opens the app that runs from the folder you're in. With
 several it asks which one, and it never opens a helper of your editor or a database.
 
-### MCP server (AI agents)
+### Coding agents
 
-The same agent also exposes an MCP server over stdio:
+An agent that can run commands needs nothing but the CLI. Teach it once with the
+Beamd skill, for Claude Code, Codex, Cursor and others:
+
+```
+npx skills add beamd.ai -g
+```
+
+It covers opening a link with `--json`, passing on the approval link the first time,
+starting the app with `beamd run`, team workspaces and cleaning up. `-g` installs it
+for every project. The file is [`skills/beamd/SKILL.md`](skills/beamd/SKILL.md), and
+beamd.ai serves the one on `main`.
+
+### MCP server
+
+For an agent that can't run commands, or whose commands have no network access,
+Beamd is an MCP server too. Your agent starts it on your computer with:
 
 ```
 beamd mcp
 ```
 
-Wire that into your MCP-aware agent (Claude Code, Cursor, etc.) and
-the agent gets four tools:
+It gets four tools, each the same as a command:
 
 - `expose_port(port, name?)` → `https://...`  (= `beamd open`)
 - `remove_tunnel(name)`  (= `beamd close`)
@@ -431,18 +445,6 @@ the agent gets four tools:
 
 The server starts without a login. The first tool call on a new computer returns a
 link for a person to approve, and the agent calls the tool again afterwards.
-
-### Agent skill
-
-For agents that load skills (Claude Code, Cursor, Codex, …), install the
-Beamd skill. It teaches the CLI workflow: open a tunnel with `--json`, pass on
-the approval link the first time, hand back the URL, target a team workspace, and clean up.
-
-```
-npx skills add treyhuffine/beamd
-```
-
-The skill lives at [`skills/beamd/SKILL.md`](skills/beamd/SKILL.md).
 
 ## Configuration reference
 

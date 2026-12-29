@@ -242,6 +242,7 @@ func runCmd(args []string) {
 			fmt.Printf("Also running on port %d. For a link to that one: %s open %d\n", o.Port, self(), o.Port)
 		}
 		mentionUpdate(c.LatestVersion())
+		mentionSkill()
 		fmt.Println()
 	}
 
