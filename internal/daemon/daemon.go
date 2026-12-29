@@ -112,6 +112,22 @@ func (d *Daemon) Serve() error {
 	d.lock = lock
 	d.mu.Unlock()
 
+	mux := http.NewServeMux()
+	mux.HandleFunc("/open", d.handleOpen)
+	mux.HandleFunc("/close", d.handleClose)
+	mux.HandleFunc("/list", d.handleList)
+	mux.HandleFunc("GET /visits", d.visits.serve)
+	mux.HandleFunc("/healthz", d.handleHealthz)
+	mux.HandleFunc("/shutdown", d.handleShutdown)
+
+	srv := &http.Server{Handler: mux}
+
+	// Before the socket is there. Someone who finds it can ask us to stop at
+	// once, and Shutdown does nothing without a server.
+	d.mu.Lock()
+	d.srv = srv
+	d.mu.Unlock()
+
 	// Safe now: the lock proves no live agent owns this socket path.
 	_ = os.Remove(d.socket)
 
@@ -127,19 +143,8 @@ func (d *Daemon) Serve() error {
 	}
 	slog.Info("agent listening", "socket", d.socket)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/open", d.handleOpen)
-	mux.HandleFunc("/close", d.handleClose)
-	mux.HandleFunc("/list", d.handleList)
-	mux.HandleFunc("GET /visits", d.visits.serve)
-	mux.HandleFunc("/healthz", d.handleHealthz)
-	mux.HandleFunc("/shutdown", d.handleShutdown)
-
-	srv := &http.Server{Handler: mux}
-
 	d.mu.Lock()
 	d.ln = ln
-	d.srv = srv
 	d.mu.Unlock()
 
 	err = srv.Serve(ln)

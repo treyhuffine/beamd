@@ -20,6 +20,8 @@ All notable changes to beamd are documented here. The format is based on
   nobody visited and came back about a second later, all day long. The edge now sends
   a small signal every 10 seconds. Only the edge has to be updated, every version of
   the client answers it.
+- A background agent that is told to stop the instant it starts now stops. Before, it
+  could miss that and keep running.
 
 ## [0.0.17] - 2026-12-26
 
