@@ -79,7 +79,8 @@ beamd open 3000 --as web -d --json
   link is called after the project's folder, with the package in a monorepo and the
   branch in a git worktree, so several copies of a project each get their own URL.
 - Without a port, `beamd open -d --json` opens the app that runs from the current
-  folder. If there are several it exits 2 and lists the command for each.
+  folder. If there are several, or it only finds apps in other folders, it exits 2 and
+  lists the command for each.
 - If the repo has a `beamd.yaml` with `services:`, open a service by name:
   `beamd open api -d --json`.
 - Once the launching command has returned, load the same page through

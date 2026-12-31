@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -93,6 +94,43 @@ func TestCLI_RunFindsThePort(t *testing.T) {
 	}
 }
 
+// The sample page is a real link: it's up until the command ends.
+func TestCLI_OpenSample(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds binaries + spawns processes")
+	}
+	beamd, _ := buildBinaries(t)
+	_, edgeAddr := startEdge(t, map[string]string{"T1": "turing"})
+	cfg, _ := writeCLIConfig(t, edgeAddr, "T1")
+	env := envWithHome(t.TempDir())
+	t.Chdir(t.TempDir())
+
+	open := startForeground(t, env, beamd, "open", "--sample", "--config", cfg)
+	host := "hello.turing." + testBaseDomain
+	open.waitForURL(host)
+	resp, err := publicHTTPSClient(edgeAddr, host).Get("https://" + host + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(page), "Hello from your computer") {
+		t.Errorf("the link shows %d\n%s", resp.StatusCode, page)
+	}
+	if out := open.out.String(); !strings.Contains(out, "a sample page on this computer") || strings.Contains(out, "localhost:") {
+		t.Errorf("open printed\n%s", out)
+	}
+	_ = open.cmd.Process.Signal(syscall.SIGINT)
+	open.waitForExit()
+	waitForLinkGone(t, edgeAddr, host)
+
+	for _, args := range [][]string{{"3000"}, {"-d"}} {
+		if _, stderr, code := runBeamd(t, env, beamd, append([]string{"open", "--sample", "--config", cfg}, args...)...); code != 2 || !strings.Contains(stderr, "leave out the port and -d") {
+			t.Errorf("--sample %s: exit %d %q", args, code, stderr)
+		}
+	}
+}
+
 // `beamd open` without a port opens the app running from this folder, and doesn't
 // guess when there's more than one.
 func TestCLI_OpenFindsTheApp(t *testing.T) {
@@ -125,6 +163,23 @@ func TestCLI_OpenFindsTheApp(t *testing.T) {
 
 	if _, _, stderr, code := open(); code != 2 || !strings.Contains(stderr, "no app is running from this folder") {
 		t.Errorf("nothing running: exit %d %q", code, stderr)
+	}
+	// A site in another folder is listed, but a link to it takes its port.
+	other, err := os.MkdirTemp("/tmp", "beamd-other-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	elsewhere := usualPort(t)
+	site := exec.Command("python3", "-m", "http.server", strconv.Itoa(elsewhere))
+	site.Dir = other
+	if err := site.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = site.Process.Kill(); _ = site.Wait() })
+	waitFor(t, "the other site to start", func() bool { return listensOn(elsewhere) })
+	if _, _, stderr, code := open(); code != 2 || !strings.Contains(stderr, "beamd open "+strconv.Itoa(elsewhere)) || !strings.Contains(stderr, filepath.Base(other)) {
+		t.Errorf("running from another folder: exit %d %q", code, stderr)
 	}
 	// A helper someone runs here isn't an app, and a link would make it public.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

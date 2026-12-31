@@ -114,6 +114,7 @@ const usageText = `Give an app that runs on this computer a public HTTPS link.
   beamd run                    start this project's dev script and give it a link
   beamd open                   a link to the app that's running from this folder
   beamd open 3000 --as web     a link to port 3000, with a name you choose
+  beamd open --sample          a link to a sample page, to see how it works
 
 The first time, beamd asks you to approve this computer in a browser.
 
