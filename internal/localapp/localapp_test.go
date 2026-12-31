@@ -99,6 +99,47 @@ func TestNear(t *testing.T) {
 	}
 }
 
+func TestIsInstalled(t *testing.T) {
+	for dir, want := range map[string]bool{
+		"/":                             true,
+		"/usr/local/lib/grafana":        true,
+		"/opt/homebrew/var/www":         true,
+		"/home/ada/.openclaw":           true,
+		"/home/ada/Library/Caches/tool": true,
+		"/home/ada":                     false,
+		"/home/ada/shop/apps/web":       false,
+		"/Volumes/Disk/code/shop":       false,
+		"/workspace":                    false,
+	} {
+		if got := isInstalled(dir); got != want {
+			t.Errorf("%s: got %v", dir, got)
+		}
+	}
+}
+
+func TestEverywhereHasWorktrees(t *testing.T) {
+	// /tmp, because a Mac's folder for temporary files is in /var.
+	root, err := os.MkdirTemp("/tmp", "beamd")
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	worktree, tool := filepath.Join(root, ".worktrees", "fix"), filepath.Join(root, ".tool")
+	for _, dir := range []string{filepath.Join(worktree, ".git"), tool} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	port := serve(t, "127.0.0.1:0", 200, "text/html")
+	// The app is this process, so it moves with us.
+	for dir, want := range map[string]bool{worktree: true, tool: false} {
+		t.Chdir(dir)
+		if got := slices.Contains(ports(Everywhere()), port); got != want {
+			t.Errorf("app in %s: listed %v", dir, got)
+		}
+	}
+}
+
 func TestWebsites(t *testing.T) {
 	at := func(port int) Listener { return Listener{Port: port, Host: ipv4} }
 	page := at(serve(t, "127.0.0.1:0", 200, "text/html; charset=utf-8"))

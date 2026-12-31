@@ -89,10 +89,7 @@ func Near(dir string) (here, rest []Listener) {
 		return nil, nil
 	}
 	var above []Listener
-	for _, l := range withDirs(listeners()) {
-		if l.Dir == "" || l.Program == "beamd" || slices.Contains(databases, l.Program) {
-			continue
-		}
+	for _, l := range apps() {
 		d := realPath(l.Dir)
 		switch {
 		case gitTop(d) != top:
@@ -108,6 +105,32 @@ func Near(dir string) (here, rest []Listener) {
 		return above, rest
 	}
 	return here, append(rest, above...)
+}
+
+// Everywhere returns what runs in someone's own folders, anywhere on this computer.
+func Everywhere() []Listener {
+	return slices.DeleteFunc(apps(), func(l Listener) bool { return isInstalled(realPath(l.Dir)) })
+}
+
+// programDirs is where a computer keeps installed programs and their data. The
+// desktop's own programs run from the top of the disk.
+var programDirs = []string{"/usr", "/opt", "/var", "/private/var", "/etc", "/snap", "/nix", "/Applications", "/Library", "/System"}
+
+// isInstalled reports whether dir belongs to an installed program and not to
+// something its owner is working on. A checkout is theirs: worktrees are often in a
+// hidden folder.
+func isInstalled(dir string) bool {
+	if dir == "/" || slices.ContainsFunc(programDirs, func(top string) bool { return within(dir, top) }) {
+		return true
+	}
+	return gitTop(dir) == "" && (strings.Contains(dir, "/.") || strings.Contains(dir, "/Library/"))
+}
+
+// apps is everything that listens and may be someone's app.
+func apps() []Listener {
+	return slices.DeleteFunc(withDirs(listeners()), func(l Listener) bool {
+		return l.Dir == "" || l.Program == "beamd" || slices.Contains(databases, l.Program)
+	})
 }
 
 // HostOf is the loopback address of the app on port, when two apps have the port

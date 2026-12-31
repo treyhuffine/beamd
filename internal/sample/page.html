@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Hello from your computer</title>
+<style>
+:root { color-scheme: light dark; --bg: #fafafa; --text: #18181b; --quiet: #5f5f68; --line: #e4e4e7; --green: #15803d; --button: #22c55e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #09090b; --text: #fafafa; --quiet: #a1a1aa; --line: #27272a; --green: #4ade80; --button: #4ade80; } }
+* { box-sizing: border-box; margin: 0; }
+body { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 3rem 1.5rem; background: var(--bg); color: var(--text); font: 1.0625rem/1.6 system-ui, sans-serif; }
+main { width: 100%; max-width: 30rem; }
+svg { display: block; width: 6rem; color: var(--green); }
+h1 { margin-top: 2rem; font: 500 clamp(1.875rem, 8vw, 2.5rem)/1.15 ui-monospace, Menlo, monospace; letter-spacing: -.04em; text-wrap: balance; }
+p { margin-top: 1rem; color: var(--quiet); text-wrap: pretty; }
+button { margin-top: 1.75rem; padding: .75rem 1.25rem; border: 0; border-radius: .5rem; background: var(--button); color: #052e16; font: inherit; font-size: 1rem; font-weight: 600; cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--text); outline-offset: 3px; }
+#sent { min-height: 1.6em; margin-top: .75rem; font-size: .9375rem; }
+section { margin-top: 2rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
+h2 { font-size: 1rem; font-weight: 600; }
+section p { margin-top: .25rem; font-size: .9375rem; }
+code { display: block; margin-top: .75rem; font: .9375rem/1.5 ui-monospace, Menlo, monospace; }
+code span { color: var(--quiet); user-select: none; }
+</style>
+</head>
+<body>
+<main>
+<svg viewBox="0 0 96 80" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" aria-hidden="true">
+<path d="M30 20c0-10 8-16 18-16s18 6 18 16"/>
+<ellipse cx="48" cy="26" rx="44" ry="12"/>
+<path d="M36 37 20 76h56L60 37"/>
+</svg>
+<h1>Hello from your computer.</h1>
+<p>This page runs on the computer where you typed the command. Open this link on your phone, or send it to someone, and they see the same thing.</p>
+<button type="button" id="wave">Wave at your computer</button>
+<p id="sent" role="status"></p>
+<section>
+<h2>Now your own app</h2>
+<p>Start it, then run this in its folder:</p>
+<code><span>$ </span>{{command}}</code>
+</section>
+</main>
+<script>
+document.getElementById("wave").onclick = async function () {
+  let ok = false
+  try { ok = (await fetch("/wave", { method: "POST" })).ok } catch {}
+  document.getElementById("sent").textContent = ok
+    ? "It got there. Look at your terminal."
+    : "Your computer didn’t answer. The link may be closed."
+}
+</script>
+</body>
+</html>

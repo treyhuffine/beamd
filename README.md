@@ -413,6 +413,12 @@ everything the command started.
 `beamd open` without a port opens the app that runs from the folder you're in. With
 several it asks which one, and it never opens a helper of your editor or a database.
 
+When nothing runs there yet, it offers to start your project's dev script. Outside a
+project it lists the apps that run from your other folders. It asks before it opens
+any of them. In a script or for a coding agent, it prints the commands to choose from.
+
+`beamd open --sample` gives a sample page a link, for when you have no app at hand.
+
 ### Coding agents
 
 An agent that can run commands needs nothing but the CLI. Teach it once with the

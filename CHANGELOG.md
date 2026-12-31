@@ -5,6 +5,17 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.19] - 2026-12-31
+
+### Added
+
+- **`beamd open` helps when no app runs in this folder.** In a project, it offers to
+  start the dev script and open its link. Anywhere else, it lists the apps that run
+  from your other folders, and you pick one. A script or a coding agent gets the same
+  list as commands.
+- **`beamd open --sample`** gives a sample page a link, to try Beamd without an app.
+  The first time on a computer where nothing runs, `beamd open` offers it.
+
 ## [0.0.18] - 2026-12-29
 
 ### Added

@@ -28,6 +28,7 @@ import (
 	"github.com/dynamismlabs/beamd/internal/daemon"
 	"github.com/dynamismlabs/beamd/internal/localapp"
 	"github.com/dynamismlabs/beamd/internal/naming"
+	"github.com/dynamismlabs/beamd/internal/sample"
 	"github.com/dynamismlabs/beamd/internal/service"
 )
 
@@ -95,6 +96,7 @@ func openCmd(args []string) {
 	fs.StringVar(asFlag, "name", "", "same as --as")
 	fromFlag := fs.String("from", "", "derive the name from: port | dir | repo | branch | worktree")
 	portFlag := fs.Int("port", 0, "port your app is on (or say it without the flag: beamd open 3000)")
+	sampleFlag := fs.Bool("sample", false, "open a sample page instead of an app, to see how a link works")
 	detach := fs.Bool("detach", false, "keep the link open in the background until `beamd close`, also after a restart, and return immediately")
 	fs.BoolVar(detach, "d", false, "shorthand for --detach")
 	jsonOut := fs.Bool("json", false, "print exactly one JSON object describing the tunnel, and nothing else")
@@ -109,6 +111,10 @@ func openCmd(args []string) {
 	if *portFlag != 0 {
 		words = append(words, strconv.Itoa(*portFlag))
 	}
+	if *sampleFlag && (len(words) > 0 || *detach) {
+		fmt.Fprintln(os.Stderr, "beamd: the sample page has its own port and closes with the command, so leave out the port and -d")
+		os.Exit(2)
+	}
 	ctx := resolveContext(cf)
 
 	// Target a port number, a beamd.yaml `services:` name, or — with no arg —
@@ -120,18 +126,37 @@ func openCmd(args []string) {
 	}
 
 	var svcLabel string
-	var app localapp.Listener
+	target := openTarget{sample: *sampleFlag}
 	var terr error
-	if arg == "" {
-		app, terr = findRunningApp(ctx.Cwd, *jsonOut)
-	} else {
-		app.Port, svcLabel, terr = resolveOpenTarget(arg, ctx.Project)
-		app.Host = localapp.HostOf(app.Port, ctx.Cwd)
+	switch {
+	case target.sample:
+	case arg == "":
+		target, terr = opener{
+			cwd:    ctx.Cwd,
+			asks:   !*jsonOut && isWatched(),
+			detach: *detach,
+			isNew:  ctx.Client == nil || *code != "",
+		}.find()
+	default:
+		target.app.Port, svcLabel, terr = resolveOpenTarget(arg, ctx.Project)
+		target.app.Host = localapp.HostOf(target.app.Port, ctx.Cwd)
+	}
+	if terr == nil && target.sample {
+		target.app.Port, terr = sample.Serve(self() + " open")
 	}
 	if terr != nil {
 		fmt.Fprintln(os.Stderr, terr)
 		os.Exit(2)
 	}
+	if target.start {
+		runCmd(sharedFlags(fs))
+		return
+	}
+	if target.dir != "" {
+		// Name it after its own project and not after the folder we're in.
+		ctx.Cwd, ctx.Project = target.dir, nil
+	}
+	app := target.app
 
 	cfg := ctx.mustLogin("open your link", *code, *insecure)
 	ins := *insecure || cfg.InsecureSkipVerify
@@ -144,11 +169,26 @@ func openCmd(args []string) {
 		os.Exit(2)
 	}
 
+	if target.sample && *asFlag == "" && *fromFlag == "" {
+		label, spare = "hello", "hello-"+naming.LabelFromPort(app.Port)
+	}
+
 	if *detach {
 		openDetached(ctx, app, label, spare, *jsonOut, ins)
 		return
 	}
-	openForeground(ctx, cfg, app, label, spare, *jsonOut, *quiet, ins)
+	openForeground(ctx, cfg, app, label, spare, *jsonOut, *quiet, ins, target.sample)
+}
+
+// sharedFlags is what someone passed to `beamd open` that `beamd run` takes too.
+func sharedFlags(fs *flag.FlagSet) []string {
+	var args []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "q" && f.Name != "quiet" {
+			args = append(args, "--"+f.Name+"="+f.Value.String())
+		}
+	})
+	return args
 }
 
 // openForeground holds the tunnel in *this* process (the default, like
@@ -156,7 +196,7 @@ func openCmd(args []string) {
 // URL, and blocks until interrupted — then tears the tunnel down. No
 // agent is involved. `label` is the already-resolved tunnel name, and spare is
 // what to use when it's taken.
-func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener, label, spare string, jsonOut, quiet, insecure bool) {
+func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener, label, spare string, jsonOut, quiet, insecure, isSample bool) {
 	port := app.Port
 	quietClientLogs()
 
@@ -183,14 +223,20 @@ func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener
 	if jsonOut {
 		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
 	} else {
-		fmt.Printf("%s  →  http://localhost:%d\n\n%s\n", url, port, "Your link is live. Press Ctrl-C to close it, or add -d to keep it open in the background.")
-		if out, err := os.Stdout.Stat(); err == nil && out.Mode()&os.ModeCharDevice == 0 {
+		if isSample {
+			fmt.Printf("%s  →  a sample page on this computer\n\nYour link is live. Open it on your phone. Press Ctrl-C to close it.\n\nTo open your own app, start it and run this in its folder:\n\n  %s open\n", url, self())
+		} else {
+			fmt.Printf("%s  →  http://localhost:%d\n\n%s\n", url, port, "Your link is live. Press Ctrl-C to close it, or add -d to keep it open in the background.")
+		}
+		if out, err := os.Stdout.Stat(); !isSample && err == nil && out.Mode()&os.ModeCharDevice == 0 {
 			// A script or a coding agent, which often ends the command with its
 			// own task and then finds the link gone.
 			fmt.Fprintln(os.Stderr, "\nbeamd: this link closes when this command ends. To keep it open, run the same command with -d.")
 		}
 		mentionUpdate(c.LatestVersion())
-		mentionSkill()
+		if !isSample {
+			mentionSkill() // one thing at a time
+		}
 		if show {
 			fmt.Println()
 		}
