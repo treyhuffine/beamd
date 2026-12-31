@@ -53,9 +53,10 @@ func (e *Edge) recheckAccess(ctx context.Context, rechecker auth.Rechecker, sess
 			}
 			failing = false
 			e.setTunnelLimit(sess, grant)
+			sess.setNotice(grant.Notice)
 		case errors.Is(err, auth.ErrRejected):
 			slog.Info("session: access ended", "slug", sess.slug, "session_id", sess.id)
-			e.endAccess(sess)
+			e.endAccess(sess, err)
 			return
 		default:
 			if !failing {
@@ -84,6 +85,16 @@ func (e *Edge) setTunnelLimit(sess *Session, grant auth.Grant) {
 	}
 }
 
+// setNotice keeps what the user should know, for the reply to their next link.
+// It also tells them right away when that appears or no longer applies. A notice
+// that only changes its numbers isn't news.
+func (sess *Session) setNotice(notice string) {
+	old, _ := sess.notice.Swap(notice).(string)
+	if sess.takesNotices && (old == "") != (notice == "") {
+		_ = sess.send(&proto.Notice{Type: proto.TypeNotice, Message: notice})
+	}
+}
+
 func (e *Edge) capacityHint(setting string) string {
 	if e.cfg.Hosted() {
 		return e.dashboardHint()
@@ -100,10 +111,13 @@ func (e *Edge) capacityHint(setting string) string {
 // endAccess tells the client why it is being disconnected, then disconnects it.
 // The reason goes out twice because over QUIC the close can overtake the
 // message, and over TCP the close carries no reason.
-func (e *Edge) endAccess(sess *Session) {
+func (e *Edge) endAccess(sess *Session, err error) {
 	message := fmt.Sprintf(
 		"access to %s ended: the API key or login was revoked, the workspace is paused, or your access was removed%s",
 		workspaceName(sess.slug), e.dashboardHint())
+	if refusal := (*auth.Refusal)(nil); errors.As(err, &refusal) {
+		message = refusal.Reason
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	_ = sess.sendFinalContext(ctx, &proto.Error{
@@ -121,7 +135,10 @@ func (e *Edge) refusal(err error, scope string) (code, message string, closeCode
 			tunnel.CloseUnavailable
 	}
 	_, remote := e.tokens.(auth.Rechecker)
+	refusal := (*auth.Refusal)(nil)
 	switch {
+	case errors.As(err, &refusal):
+		message = refusal.Reason
 	case remote && scope != "":
 		message = fmt.Sprintf(
 			"credentials not accepted for workspace %q: the API key or login was revoked or has expired, the workspace is paused, or this login has no access to it%s",

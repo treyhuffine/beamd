@@ -5,6 +5,41 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-31
+
+### Added
+
+- **`beamd usage`** shows how much of your plan's data this month used, when it starts
+  over, and which links used it.
+- **`beamd plan`** shows the plans. `beamd plan basic` opens Stripe's page to pay for
+  one, and waits until the payment went through. A script or a coding agent gets the
+  page's address instead. `beamd plan --manage` is for changing or cancelling it.
+- **`beamd list --all`** adds the links that are open on your other computers.
+- **`beamd logs` looks back in time.** `--since 2d` and `-n 200` go further back, `--all`
+  covers every link in the workspace, and a name works after its link was closed.
+- **A warning when Free data runs low.** From 80% on it comes with the next link you
+  open, in `beamd status`, and in the terminal of a link that's open. `--json` has it as
+  `notice`.
+
+  All of these need a hosted account and take `--json`.
+
+### Changed
+
+- **When Free data has run out, Beamd says that**, with the day your links open again
+  and how to open them now. Before, it listed everything that could be wrong with your
+  login. Older versions show the new text too.
+- After you pay for a plan with `beamd plan`, closed links on that computer come back
+  right away instead of within 5 minutes.
+- `beamd list` says why links are unhealthy when the workspace can't open any.
+- Errors of `beamd open -d` and the MCP server no longer start with `502 Bad Gateway:`
+  or `409 Conflict:`. The codes behind it, such as `name_taken`, are the same.
+- The edge can pass on a `notice` and the reason for a refusal from the web app. See
+  `docs/hosted-mode.md`.
+
+### Fixed
+
+- `beamd open -d` waited 5 seconds before it showed that the edge refused the login.
+
 ## [0.0.19] - 2026-12-31
 
 ### Added

@@ -23,6 +23,7 @@ const (
 	TypeUnregister = "unregister"
 	TypeHeartbeat  = "heartbeat"
 	TypeError      = "error"
+	TypeNotice     = "notice"
 )
 
 // Error codes carried in Error.Code.
@@ -54,6 +55,9 @@ type Hello struct {
 	// agents omit it; edges must keep those sessions at the legacy ceiling.
 	MaxStreams   int `json:"max_streams,omitempty"`
 	ProtoVersion int `json:"proto_version"`
+	// Notices says that this client knows the notice message. Older ones log a
+	// warning about a message they don't know.
+	Notices bool `json:"notices,omitempty"`
 }
 
 type HelloOK struct {
@@ -77,6 +81,16 @@ type Registered struct {
 	// LatestVersion is the newest beamd the edge knows of, so a client can tell
 	// its user about an update. "" when the edge doesn't say.
 	LatestVersion string `json:"latest_version,omitempty"`
+	// Notice is a sentence for the user, such as that their data runs low. ""
+	// when there's nothing to say.
+	Notice string `json:"notice,omitempty"`
+}
+
+// Notice is Registered.Notice for when it appears, or no longer applies, while
+// the links are open.
+type Notice struct {
+	Type    string `json:"type"` // "notice"
+	Message string `json:"message"`
 }
 
 type Unregister struct {

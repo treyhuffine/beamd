@@ -27,12 +27,17 @@ type webApp struct {
 	status int
 	body   string
 	calls  atomic.Int64
+	site   http.Handler // everything under /api/v1, if a test needs it
 }
 
 func startWebApp(t *testing.T, body string) *webApp {
 	t.Helper()
 	app := &webApp{status: http.StatusOK, body: body}
 	app.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app.site != nil && strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			app.site.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path != "/api/internal/verify-token" {
 			http.NotFound(w, r)
 			return
@@ -84,6 +89,10 @@ func startHostedEdge(t *testing.T, app *webApp) string {
 		func(cfg *config.Server) {
 			cfg.MaxTunnelsPerToken = 2
 			cfg.AuthDiscovery.VerificationURI = "https://www.beamd.test/device"
+			if app.site != nil {
+				cfg.AuthDiscovery.DeviceCodeURL = app.URL + "/api/device/code"
+				cfg.AuthDiscovery.TokenURL = app.URL + "/api/device/token"
+			}
 		})
 	return edgeAddr
 }
@@ -234,7 +243,7 @@ func TestAccess_ConnectDuringOutage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, err := client.Connect(ctx, edgeAddr, "TOKEN", forceE2EClientTransport(t, client.Options{InsecureSkipVerify: true}))
-	want := "auth_unavailable — the edge couldn't check your credentials right now, which is usually temporary. Try again in a minute"
+	want := "auth_unavailable: the edge couldn't check your credentials right now, which is usually temporary. Try again in a minute"
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("connect during an outage = %v, want %q", err, want)
 	}
@@ -418,14 +427,14 @@ func TestCapacity_WorkspaceClientLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want := `over_limit — workspace "acme" already has 2 connected clients, its limit. Stop one, or open tunnels with "beamd open -d" so they share one connection. The server operator can raise max_sessions_per_workspace if memory allows`
+	want := `over_limit: workspace "acme" already has 2 connected clients, its limit. Stop one, or open tunnels with "beamd open -d" so they share one connection. The server operator can raise max_sessions_per_workspace if memory allows`
 	if err := connect("T1"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("third client of a workspace = %v, want %q", err, want)
 	}
 	if err := connect("T2"); err != nil {
 		t.Errorf("another workspace was locked out: %v", err)
 	}
-	want = "over_limit — the edge has no room for another client right now. Try again in a minute. The server operator can raise max_sessions_total if memory allows"
+	want = "over_limit: the edge has no room for another client right now. Try again in a minute. The server operator can raise max_sessions_total if memory allows"
 	if err := connect("T2"); err == nil || !strings.Contains(err.Error(), want) {
 		t.Errorf("client over the edge's total = %v, want %q", err, want)
 	}

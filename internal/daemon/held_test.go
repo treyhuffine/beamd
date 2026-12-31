@@ -26,12 +26,12 @@ func agentSocketPath(t *testing.T) string {
 func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 	agent := agentSocketPath(t)
 	ctx := context.Background()
-	open := true
+	open, retries := true, 0
 	visits := &Visits{}
 	visits.Add(client.Visit{Name: "app", Method: "GET", Path: "/", Status: 200})
 	held, err := Hold(agent,
 		func() ListItem { return ListItem{Name: "app", Port: 3000, URL: "https://app.test", Healthy: open} },
-		func() { open = false }, visits)
+		func() { open = false }, func() { retries++ }, visits)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +47,9 @@ func TestHeldTunnelIsListedAndClosed(t *testing.T) {
 		t.Fatalf("list = %+v, %v", items, err)
 	}
 
+	if RetryAll(ctx, agent); retries != 1 {
+		t.Errorf("told to try again %d times, want 1", retries)
+	}
 	sockets := OpenSockets(ctx, agent)
 	if len(sockets) != 1 {
 		t.Fatalf("sockets = %v", sockets)
@@ -110,7 +113,7 @@ func TestCloseAsksWhichOrganization(t *testing.T) {
 	for i, slug := range []string{"acme", "umbrella"} {
 		held, err := Hold(agent,
 			func() ListItem { return ListItem{Name: "api", URL: "https://api-" + slug + ".test", Slug: slug} },
-			func() { closed[slug] = true }, &Visits{})
+			func() { closed[slug] = true }, func() {}, &Visits{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -147,7 +150,7 @@ func TestUnlistedTunnel(t *testing.T) {
 		t.Error("closed")
 	default:
 	}
-	if _, err := Hold(filepath.Join("/tmp", string(make([]byte, 200))), nil, nil, nil); err == nil {
+	if _, err := Hold(filepath.Join("/tmp", string(make([]byte, 200))), nil, nil, nil, nil); err == nil {
 		t.Error("want an error for a path no socket can have")
 	}
 }

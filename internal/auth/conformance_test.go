@@ -18,6 +18,7 @@ func TestConformance_VerifyToken(t *testing.T) {
 	}{
 		{"response", verifyTokenResponse{}, beamdapi.VerifyTokenResponse{}},
 		{"scope entry", verifyTokenScope{}, beamdapi.VerifyTokenScope{}},
+		{"refused scope", verifyTokenRefusal{}, beamdapi.RefusedScope{}},
 	} {
 		ours, spec := beamdapi.JSONFields(tt.ours), beamdapi.JSONFields(tt.spec)
 		if !reflect.DeepEqual(ours, spec) {

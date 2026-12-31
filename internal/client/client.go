@@ -90,6 +90,10 @@ type Options struct {
 	// client keeps trying in between, but slowly.
 	OnAccessChange func(problem string)
 
+	// OnNotice, if set, is called when the edge has something to tell the user
+	// that is no error, such as that their data runs low. Each is told once.
+	OnNotice func(notice string)
+
 	// OnVisit, if set, is called for each request that comes in, once the app
 	// starts to answer. Parts of a page that loaded fine are left out. It runs on
 	// the request's own goroutine, so it has to be quick.
@@ -214,6 +218,7 @@ type Client struct {
 	quicDialer quicCandidateDialer
 
 	latestVersion atomic.Pointer[string] // see LatestVersion
+	notice        atomic.Pointer[string] // see Notice
 }
 
 type controlReply struct {
@@ -399,6 +404,26 @@ func (c *Client) LatestVersion() string {
 	return ""
 }
 
+// Notice is what the edge wants the user to know, such as that their data runs
+// low, or "".
+func (c *Client) Notice() string {
+	if v := c.notice.Load(); v != nil {
+		return *v
+	}
+	return ""
+}
+
+func (c *Client) setNotice(notice string) {
+	old := c.notice.Swap(&notice)
+	if notice == "" || (old != nil && *old != "") {
+		return
+	}
+	slog.Info("client: notice from the edge", "event", "notice", "notice", notice)
+	if c.opts.OnNotice != nil {
+		c.opts.OnNotice(notice)
+	}
+}
+
 // Shape is the edge's URL shape from hello_ok (hyphen|subdomain|flat). Empty
 // when talking to an older edge that predates the field; callers should treat ""
 // as the hyphen default (naming.ParseShape does).
@@ -476,6 +501,21 @@ func (c *Client) RegisterAt(name, host string, port int) (string, error) {
 	return url, err
 }
 
+// RetryNow skips the rest of the wait before the next try, if the edge refuses
+// this client's credentials now. That wait can be minutes.
+func (c *Client) RetryNow() {
+	c.mu.Lock()
+	refused := c.accessProblem != ""
+	c.mu.Unlock()
+	if !refused {
+		return
+	}
+	select {
+	case c.retryNow <- struct{}{}:
+	default:
+	}
+}
+
 // registerNow sends a register message on the current session (waiting
 // for one if disconnected). Assumes c.registerMu is held.
 func (c *Client) registerNow(name string, port int) (string, error) {
@@ -484,12 +524,7 @@ func (c *Client) registerNow(name string, port int) (string, error) {
 	refused, checksBefore := c.accessProblem != "", c.accessChecks
 	c.mu.Unlock()
 	if refused {
-		// The next attempt may be minutes away. Someone is waiting now, and
-		// they may just have fixed the problem.
-		select {
-		case c.retryNow <- struct{}{}:
-		default:
-		}
+		c.RetryNow() // someone is waiting, and may just have fixed the problem
 	}
 	for {
 		c.mu.Lock()
@@ -850,6 +885,7 @@ func (c *Client) negotiateCandidate(
 		ClientVersion: c.opts.Version,
 		MaxStreams:    maxStreamHandlers,
 		ProtoVersion:  proto.ProtoVersion,
+		Notices:       true,
 	}); err != nil && !transport.IsClosed() {
 		// An edge that refuses the hello closes right after answering, and over
 		// TCP that close can fail this write although the hello got through. So
@@ -912,7 +948,21 @@ func (c *Client) negotiateCandidate(
 type helloRejection struct{ code, message string }
 
 func (e *helloRejection) Error() string {
-	return fmt.Sprintf("server rejected hello: %s — %s", e.code, e.message)
+	return fmt.Sprintf("server rejected hello: %s: %s", e.code, e.message)
+}
+
+// Refused returns the edge's own explanation when that is why a connection
+// failed. It's written for people, and needs nothing around it.
+func Refused(err error) (message string, ok bool) {
+	var rejection *helloRejection
+	if !errors.As(err, &rejection) || rejection.message == "" {
+		return "", false
+	}
+	switch rejection.code {
+	case proto.CodeBadToken, proto.CodeOverLimit, proto.CodeAuthUnavailable:
+		return rejection.message, true
+	}
+	return "", false
 }
 
 // closedHelloRejection preserves the authoritative QUIC close classification
@@ -1362,6 +1412,7 @@ func (c *Client) readControl(s *session) {
 				continue
 			}
 			c.latestVersion.Store(&msg.LatestVersion)
+			c.setNotice(msg.Notice)
 			if pending != nil && pending.name == msg.Name {
 				pending.ch <- controlReply{registered: &msg}
 			} else {
@@ -1369,6 +1420,11 @@ func (c *Client) readControl(s *session) {
 				// that already timed out. Delivering it would hand the wrong URL
 				// to whichever register is in flight now.
 				slog.Warn("client: unsolicited registered reply", "name", msg.Name)
+			}
+		case proto.TypeNotice:
+			var msg proto.Notice
+			if err := json.Unmarshal(line, &msg); err == nil {
+				c.setNotice(msg.Message)
 			}
 		case proto.TypeError:
 			var msg proto.Error

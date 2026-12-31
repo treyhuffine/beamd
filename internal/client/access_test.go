@@ -228,7 +228,7 @@ func TestHelloRejectionFromUnavailableClose(t *testing.T) {
 	err := helloRejectionFromCloseInfo(tunnel.CloseInfo{
 		Remote: true, CodeValid: true, Code: tunnel.CloseUnavailable, Reason: "try again",
 	})
-	if err == nil || !strings.Contains(err.Error(), "auth_unavailable — try again") {
+	if err == nil || !strings.Contains(err.Error(), "auth_unavailable: try again") {
 		t.Errorf("error = %v", err)
 	}
 }

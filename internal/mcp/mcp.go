@@ -217,12 +217,16 @@ func (s *Server) callTool(ctx context.Context, raw json.RawMessage) (any, *jsonR
 		if err != nil {
 			return toolError(err.Error()), nil
 		}
+		text := []string{resp.URL}
+		if resp.Notice != "" {
+			text = append(text, resp.Notice)
+		}
 		if s.UpdateNotice != nil {
 			if notice := s.UpdateNotice(resp.LatestVersion); notice != "" {
-				return toolText(resp.URL, notice), nil
+				text = append(text, notice)
 			}
 		}
-		return toolText(resp.URL), nil
+		return toolText(text...), nil
 
 	case "remove_tunnel":
 		var a struct {

@@ -238,8 +238,19 @@ its links back with the same URLs. Your app has to be running for them to work.
 `beamd list` shows every tunnel your account has open on this computer, and
 `beamd close` closes any of them. For one in a terminal, that stops the command
 too. `beamd logs [name]` shows the last 200 visits to them, and `-f` keeps watching.
-Visits are only kept in memory, without the part of an address after `?`. Both kinds survive network blips: the client reconnects and replays your
+These visits are only kept in memory, without the part of an address after `?`. Both kinds survive network blips: the client reconnects and replays your
 registrations.
+
+With a hosted account, the terminal also shows what is on the website:
+
+```text
+beamd list --all             the links open on your other computers too
+beamd logs web --since 2d    past visits, also to closed links
+beamd usage                  this month's data, and which links used it
+beamd plan                   the plans, and Stripe's page to pay for one
+```
+
+Each takes `--json`. On a self-hosted edge they say that there is no website to ask.
 
 A self-hosted/pasted-token account defaults to `tcp`. A hosted device-login
 account defaults to `auto`, which tries QUIC and falls back to tuned TCP; the

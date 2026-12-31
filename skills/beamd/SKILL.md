@@ -130,6 +130,11 @@ lead to a stopped app.
 visitor's browser got back. It leaves out scripts, styles, images and fonts that
 loaded fine, and it needs 0.0.17.
 
+From 0.0.20 on, both reach further with a hosted account. `beamd list --all --json`
+adds links open on other computers, marked `"elsewhere": true`. `beamd logs web
+--since 2d --json` has past visits, also after the link was closed, and `--all`
+covers every link in the workspace.
+
 From 0.0.13 on, the list also has tunnels held by `beamd open` or `beamd run` in a
 terminal, with `"foreground": true`. Closing one of those stops its command, and
 for `beamd run` the dev server too.
@@ -154,7 +159,23 @@ the user changed it.
 
 If it is unclear which workspace a tunnel belongs in, ask. Do not guess.
 
-## 6. CI and headless agents
+## 6. Data and plans
+
+`beamd usage --json` (0.0.20 and later, hosted accounts) shows `totalBytes` of
+`includedBytes` for this month, when it starts over (`periodEnd`), and what each link
+used.
+
+- A `notice` in the JSON of `open`, `run`, `status` or `usage` is for the user. It
+  says, for example, that Free data is running low. Tell them once.
+- When Free data has run out, links are closed until the date in the message, and
+  opening one fails with that message. Don't retry. Tell the user what it says.
+- `beamd plan --json` lists the plans and prices. If the user wants one, run
+  `beamd plan basic --json` or `beamd plan pro --json`, with `--yearly` to pay once a
+  year, and send them the `url`. They pay on Stripe's page themselves. Never pick a
+  plan or open the page for them. Once they've paid, `beamd reload` brings links in
+  the background back at once.
+
+## 7. CI and headless agents
 
 Where no person can log in, use a workspace API key. A workspace admin creates
 one in the Beamd dashboard under API Keys. Put it in a config file and pass it
@@ -172,7 +193,7 @@ beamd open 3000 --as ci -d --json --config beamd-ci.yaml
 
 Never print, log or commit an API key.
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
 - When a link shows "The app behind this link isn't answering" or a 502, check
   the exact page locally first. If the server stopped,
@@ -181,8 +202,8 @@ Never print, log or commit an API key.
   the listed port and scope, check host restrictions and connection
   status, then retry the public page. Leave unrelated tunnels alone.
 - `beamd status --json` shows the account, workspace, background agent and
-  connection state. If it has `accessProblem`, the key or login was revoked, the
-  workspace is paused, or access was removed. Tell the user what it says instead
+  connection state. If it has `accessProblem`, the key or login was revoked, access
+  was removed, or Free data has run out. Tell the user what it says instead
   of retrying: the agent reconnects by itself once access is back.
 - An error that starts with `over_limit` names the limit. Close tunnels you
   opened and no longer need, or ask the user which to close.
@@ -192,7 +213,7 @@ Never print, log or commit an API key.
 - In a container the agent isn't a service. If the container restarted,
   `beamd reload` brings the tunnels back, as long as `~/.beamd` was kept.
 
-## 8. Updates
+## 9. Updates
 
 When a newer version is out, `open` and `run` say so on stderr once a day. With
 `--json`, they and `status` have it every time:

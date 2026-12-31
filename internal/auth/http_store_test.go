@@ -348,6 +348,50 @@ func TestHTTPStore_MaxTunnels(t *testing.T) {
 	}
 }
 
+func TestHTTPStore_PassesOnNoticesAndReasons(t *testing.T) {
+	const sessions = `{"kind":"session","scopes":[{"slug":"acme","notice":"running low"},{"slug":"bigco"}],
+		"refused":[{"slug":"me","reason":"ran out"}]}`
+	const nothing = `{"kind":"session","scopes":[],"refused":[{"slug":"me","reason":"ran out"}]}`
+	tests := []struct {
+		name, body, scope string
+		notice, reason    string // reason "-" is a rejection without one
+	}{
+		{"key", `{"kind":"key","slug":"me","notice":"running low"}`, "", "running low", ""},
+		{"key refused", `{"slug":"","refused":[{"slug":"me","reason":"ran out"}]}`, "", "", "ran out"},
+		{"key refused after a rename", `{"slug":"","refused":[{"slug":"me","reason":"ran out"}]}`, "oldname", "", "ran out"},
+		{"scope with a notice", sessions, "acme", "running low", ""},
+		{"scope without one", sessions, "bigco", "", ""},
+		{"scope refused", sessions, "me", "", "ran out"},
+		{"someone else's scope", sessions, "stranger", "", "-"},
+		{"only scope refused", nothing, "me", "", "ran out"},
+		{"only scope refused, by default", nothing, "", "", "ran out"},
+		{"nothing at all", `{"kind":"session","scopes":[]}`, "", "", "-"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, _ := answering(t, 200, tt.body)
+			for name, check := range map[string]func() (Grant, error){
+				"Resolve": func() (Grant, error) { return s.Resolve(t.Context(), "T", tt.scope) },
+				"Recheck": func() (Grant, error) { return s.Recheck(t.Context(), "T", tt.scope) },
+			} {
+				grant, err := check()
+				if grant.Notice != tt.notice {
+					t.Errorf("%s notice = %q, want %q", name, grant.Notice, tt.notice)
+				}
+				reason := ""
+				if refusal := (*Refusal)(nil); errors.As(err, &refusal) {
+					reason = refusal.Reason
+				} else if err != nil {
+					reason = "-"
+				}
+				if reason != tt.reason || (err != nil) != errors.Is(err, ErrRejected) {
+					t.Errorf("%s error = %v, want reason %q", name, err, tt.reason)
+				}
+			}
+		})
+	}
+}
+
 // A renamed workspace's key names the new slug. The key is still good, so the
 // tunnels open under the old name stay.
 func TestHTTPStore_RecheckAcceptsARenamedWorkspace(t *testing.T) {

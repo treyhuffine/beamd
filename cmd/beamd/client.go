@@ -6,10 +6,13 @@ package main
 // main.go; both roles ship in one binary.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -23,6 +26,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/dynamismlabs/beamd/internal/beamdapi"
 	"github.com/dynamismlabs/beamd/internal/client"
 	"github.com/dynamismlabs/beamd/internal/config"
 	"github.com/dynamismlabs/beamd/internal/daemon"
@@ -87,6 +91,7 @@ type openResult struct {
 	Slug       string `json:"slug"`
 	BaseDomain string `json:"baseDomain"`
 
+	Notice string      `json:"notice,omitempty"` // such as that this month's data runs low
 	Update *updateInfo `json:"update,omitempty"` // set when a newer beamd is out
 }
 
@@ -209,7 +214,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener
 			<-printed
 			fmt.Println(visitLine(v, ""))
 		}
-	})
+	}, printNotices(printed))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "open failed:", err)
 		os.Exit(1)
@@ -221,7 +226,7 @@ func openForeground(tc *tunnelContext, cfg *config.Client, app localapp.Listener
 	held := holdTunnel(tc.AgentSocket, c, label, url, port, visits)
 
 	if jsonOut {
-		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
+		printOpenResult(openResult{URL: url, Name: label, Port: port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Notice: c.Notice(), Update: updateTo(c.LatestVersion())})
 	} else {
 		if isSample {
 			fmt.Printf("%s  →  a sample page on this computer\n\nYour link is live. Open it on your phone. Press Ctrl-C to close it.\n\nTo open your own app, start it and run this in its folder:\n\n  %s open\n", url, self())
@@ -280,7 +285,7 @@ func stopSignals() <-chan os.Signal {
 func holdTunnel(agentSocket string, c *client.Client, name, url string, port int, visits *daemon.Visits) *daemon.Held {
 	held, err := daemon.Hold(agentSocket, func() daemon.ListItem {
 		return daemon.ListItem{Name: name, Port: port, URL: url, Healthy: c.IsHealthy(), Slug: c.Slug()}
-	}, func() { _ = c.Close() }, visits)
+	}, func() { _ = c.Close() }, c.RetryNow, visits)
 	if err != nil {
 		slog.Debug("tunnel won't appear in `beamd list`", "err", err.Error())
 		return nil
@@ -307,9 +312,10 @@ func openDetached(tc *tunnelContext, app localapp.Listener, label, spare string,
 		os.Exit(1)
 	}
 	if jsonOut {
-		printOpenResult(openResult{URL: resp.URL, Name: resp.Name, Port: resp.Port, Slug: resp.Slug, BaseDomain: resp.BaseDomain, Update: updateTo(resp.LatestVersion)})
+		printOpenResult(openResult{URL: resp.URL, Name: resp.Name, Port: resp.Port, Slug: resp.Slug, BaseDomain: resp.BaseDomain, Notice: resp.Notice, Update: updateTo(resp.LatestVersion)})
 	} else {
 		fmt.Println(resp.URL)
+		mentionNotice(resp.Notice)
 		mentionOtherLinks(ctx, lc, resp)
 		mentionUpdate(resp.LatestVersion)
 		mentionSkill()
@@ -355,6 +361,25 @@ func reportAccessChange(problem string) {
 	}
 	fmt.Fprintf(os.Stderr, "\nbeamd: tunnel offline. %s\n", sentence(problem))
 	fmt.Fprintln(os.Stderr, "beamd: still trying, up to 5 minutes apart. If you logged in again or changed the key, restart this command.")
+}
+
+// mentionNotice passes on what the edge wants the user to know. It writes to
+// stderr, so --json output stays clean.
+func mentionNotice(notice string) {
+	if notice != "" {
+		fmt.Fprintln(os.Stderr, "beamd:", sentence(notice))
+	}
+}
+
+// printNotices is mentionNotice for a link this process holds, where one can also
+// come later. It waits for printed, so the link stays on top.
+func printNotices(printed <-chan struct{}) func(string) {
+	return func(notice string) {
+		go func() {
+			<-printed
+			mentionNotice(notice)
+		}()
+	}
 }
 
 // sentence makes an edge message read as one: capitalized, with a full stop
@@ -403,7 +428,7 @@ func mustTransport(cfg *config.Client) string {
 // dialAndRegister opens a foreground connection to the edge and registers
 // name→app, or spare→app if name is taken. It returns the live client, the name it
 // got and its public URL. The caller owns closing the client.
-func dialAndRegister(cfg *config.Client, app localapp.Listener, name, spare, scope string, insecure bool, onVisit func(client.Visit)) (*client.Client, string, string, error) {
+func dialAndRegister(cfg *config.Client, app localapp.Listener, name, spare, scope string, insecure bool, onVisit func(client.Visit), onNotice func(string)) (*client.Client, string, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	c, err := client.Connect(ctx, cfg.Server, cfg.Token, client.Options{
 		InsecureSkipVerify:     insecure,
@@ -412,9 +437,13 @@ func dialAndRegister(cfg *config.Client, app localapp.Listener, name, spare, sco
 		Transport:              mustTransport(cfg),
 		OnAccessChange:         reportAccessChange,
 		OnVisit:                onVisit,
+		OnNotice:               onNotice,
 		Version:                Version,
 	})
 	cancel()
+	if why, ok := client.Refused(err); ok {
+		return nil, "", "", errors.New(sentence(why))
+	}
 	if err != nil {
 		return nil, "", "", fmt.Errorf("connect to edge: %w", err)
 	}
@@ -442,11 +471,38 @@ func freePort() int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
+// remoteLink is a link that another computer holds, in `beamd list --all`. Only
+// that computer knows the port.
+type remoteLink struct {
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Healthy   bool   `json:"healthy"`
+	Elsewhere bool   `json:"elsewhere"`
+}
+
+// linksElsewhere asks the website for the links of the workspace that aren't in
+// here, which are the ones on this computer.
+func linksElsewhere(ctx context.Context, s *site, here []daemon.ListItem) ([]remoteLink, error) {
+	var open beamdapi.OpenLinkList
+	if err := s.get(ctx, "/links", nil, &open); err != nil {
+		return nil, err
+	}
+	var links []remoteLink
+	for _, l := range open.Links {
+		if !slices.ContainsFunc(here, func(it daemon.ListItem) bool { return hostOf(it.URL) == hostOf(l.Url) }) {
+			links = append(links, remoteLink{Name: l.Name, URL: l.Url, Healthy: true, Elsewhere: true})
+		}
+	}
+	return links, nil
+}
+
 // listCmd shows every tunnel open on this computer for the account: the
 // background agent's detached ones and those held by `open` and `run` in their
-// own processes. It never spawns an agent.
+// own processes. With --all it adds those on other computers. It never spawns an
+// agent.
 func listCmd(args []string) {
 	fs := flag.NewFlagSet("list", flag.ExitOnError)
+	all := fs.Bool("all", false, "also list the links open on other computers")
 	jsonOut := fs.Bool("json", false, "print a JSON array of tunnels and nothing else")
 	cf := addClientFlags(fs)
 	_ = fs.Parse(hoistFlags(args, clientFlagValueNames()))
@@ -460,12 +516,27 @@ func listCmd(args []string) {
 		fmt.Fprintln(os.Stderr, "list failed:", err)
 		os.Exit(1)
 	}
+	var elsewhere []remoteLink
+	if *all {
+		elsewhere, err = linksElsewhere(context.Background(), rc.mustSite("list of links on other computers"), items)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "list failed:", err)
+			os.Exit(1)
+		}
+	}
 
 	if *jsonOut {
-		_ = json.NewEncoder(os.Stdout).Encode(items)
+		rows := []any{}
+		for _, it := range items {
+			rows = append(rows, it)
+		}
+		for _, l := range elsewhere {
+			rows = append(rows, l)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(rows)
 		return
 	}
-	if len(items) == 0 {
+	if len(items)+len(elsewhere) == 0 {
 		fmt.Println("(no tunnels)")
 		return
 	}
@@ -479,6 +550,14 @@ func listCmd(args []string) {
 			where = "  (in a terminal)"
 		}
 		fmt.Printf("%-20s :%-5d  %s  %s%s\n", it.Name, it.Port, health, it.URL, where)
+	}
+	if slices.ContainsFunc(items, func(it daemon.ListItem) bool { return !it.Healthy && !it.Foreground }) && daemon.IsRunning(rc.AgentSocket) {
+		if h, err := daemon.NewLocalClient(rc.AgentSocket).Ping(ctx); err == nil && h.AccessProblem != "" {
+			defer fmt.Fprintf(os.Stderr, "beamd: %s\n", sentence(h.AccessProblem))
+		}
+	}
+	for _, l := range elsewhere {
+		fmt.Printf("%-20s %-6s  %s  %s  (another computer)\n", l.Name, "", "healthy", l.URL)
 	}
 }
 
@@ -595,6 +674,7 @@ func statusCmd(args []string) {
 		services = rc.Project.Services
 	}
 	latest := healthString(health, func(h *daemon.HealthzResponse) string { return h.LatestVersion })
+	notice := healthString(health, func(h *daemon.HealthzResponse) string { return h.Notice })
 	if *jsonOut {
 		_ = json.NewEncoder(os.Stdout).Encode(struct {
 			AgentRunning        bool           `json:"agentRunning"`
@@ -611,6 +691,7 @@ func statusCmd(args []string) {
 			ReconnectCount      uint64         `json:"reconnectCount,omitempty"`
 			LastCloseReason     string         `json:"lastCloseReason,omitempty"`
 			AccessProblem       string         `json:"accessProblem,omitempty"`
+			Notice              string         `json:"notice,omitempty"`
 			ProjectFile         string         `json:"projectFile,omitempty"`
 			Services            map[string]int `json:"services,omitempty"`
 			Update              *updateInfo    `json:"update,omitempty"`
@@ -629,6 +710,7 @@ func statusCmd(args []string) {
 			ReconnectCount:      healthUint(health, func(h *daemon.HealthzResponse) uint64 { return h.ReconnectCount }),
 			LastCloseReason:     healthString(health, func(h *daemon.HealthzResponse) string { return h.LastCloseReason }),
 			AccessProblem:       healthString(health, func(h *daemon.HealthzResponse) string { return h.AccessProblem }),
+			Notice:              notice,
 			ProjectFile:         projectFileLocation(rc),
 			Services:            services,
 			Update:              updateTo(latest),
@@ -673,6 +755,8 @@ func statusCmd(args []string) {
 		if health != nil && health.AccessProblem != "" {
 			fmt.Printf("problem: %s\n", sentence(health.AccessProblem))
 			fmt.Println("         still trying, up to 5 minutes apart; after a new login or key, run `beamd reload`")
+		} else if notice != "" {
+			fmt.Printf("notice:  %s\n", sentence(notice))
 		}
 	}
 }
@@ -765,7 +849,11 @@ func connectAgent(tc *tunnelContext, insecure bool) (*daemon.LocalClient, error)
 	if !daemon.IsRunning(tc.AgentSocket) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		started := time.Now()
 		if err := startAgent(ctx, tc, insecure); err != nil {
+			if why := agentRefusal(started); why != "" {
+				return nil, errors.New(sentence(why))
+			}
 			err = fmt.Errorf("agent not available: %w", err)
 			// The spawned agent logs its actual failure (bad token, unreachable
 			// edge, …) to agent.log and exits; without this the user only ever
@@ -780,6 +868,8 @@ func connectAgent(tc *tunnelContext, insecure bool) (*daemon.LocalClient, error)
 }
 
 func startAgent(ctx context.Context, tc *tunnelContext, insecure bool) error {
+	started := time.Now()
+	refused := func() bool { return agentRefusal(started) != "" }
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("locate executable: %w", err)
@@ -808,7 +898,7 @@ func startAgent(ctx context.Context, tc *tunnelContext, insecure bool) error {
 		if err := service.Start(ctx, service.Agent{
 			Name: agentName(tc.AgentSocket), Exe: exe, Args: args, Env: append(env, agentSettings()...),
 		}); err == nil {
-			return daemon.WaitRunning(ctx, tc.AgentSocket)
+			return daemon.WaitRunning(ctx, tc.AgentSocket, refused)
 		} else {
 			slog.Debug("the agent won't start with the computer", "err", err.Error())
 		}
@@ -819,7 +909,7 @@ func startAgent(ctx context.Context, tc *tunnelContext, insecure bool) error {
 	if err := daemon.Spawn(exe, args, env); err != nil {
 		return err
 	}
-	return daemon.WaitRunning(ctx, tc.AgentSocket)
+	return daemon.WaitRunning(ctx, tc.AgentSocket, refused)
 }
 
 // agentSettings are the settings from this command's environment that the agent
@@ -846,6 +936,36 @@ func countTunnels(n int) string {
 		return "1 tunnel is"
 	}
 	return fmt.Sprintf("%d tunnels are", n)
+}
+
+// agentRefusal is the edge's explanation for refusing an agent that was just
+// started, or "" when something else stopped it.
+func agentRefusal(since time.Time) string {
+	path, err := defaultAgentLogPath()
+	if err != nil {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err == nil {
+		_, _ = f.Seek(max(0, info.Size()-8192), io.SeekStart) // the last line is enough
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return ""
+	}
+	lines := bytes.Split(bytes.TrimSpace(b), []byte("\n"))
+	var last struct {
+		Time    time.Time `json:"time"`
+		Refused string    `json:"refused"`
+	}
+	if json.Unmarshal(lines[len(lines)-1], &last) != nil || last.Time.Before(since) {
+		return ""
+	}
+	return last.Refused
 }
 
 // agentLogTail returns the last n lines of the agent log, indented for
@@ -887,6 +1007,7 @@ func agentCmd(args []string) {
 	if info, err := os.Stat(logPath); err == nil && info.Size() > 10<<20 {
 		_ = os.Rename(logPath, logPath+".old")
 	}
+	_ = os.MkdirAll(filepath.Dir(logPath), 0o700) // no login made it for an explicit --config
 	logOut := os.Stderr
 	if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		logOut = f
@@ -975,7 +1096,8 @@ func agentCmd(args []string) {
 		}
 	}
 	if err != nil {
-		slog.Error("connect to edge failed", "err", err.Error())
+		refused, _ := client.Refused(err) // for agentRefusal
+		slog.Error("connect to edge failed", "err", err.Error(), "refused", refused)
 		os.Exit(giveUp)
 	}
 	defer c.Close()

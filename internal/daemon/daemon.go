@@ -118,6 +118,7 @@ func (d *Daemon) Serve() error {
 	mux.HandleFunc("/list", d.handleList)
 	mux.HandleFunc("GET /visits", d.visits.serve)
 	mux.HandleFunc("/healthz", d.handleHealthz)
+	mux.HandleFunc("POST /retry", retry(d.client.RetryNow))
 	mux.HandleFunc("/shutdown", d.handleShutdown)
 
 	srv := &http.Server{Handler: mux}
@@ -272,6 +273,7 @@ func (d *Daemon) handleOpen(w http.ResponseWriter, r *http.Request) {
 		BaseDomain: d.client.BaseDomain(),
 
 		LatestVersion: d.client.LatestVersion(),
+		Notice:        d.client.Notice(),
 	})
 }
 
@@ -344,6 +346,7 @@ func (d *Daemon) handleHealthz(w http.ResponseWriter, r *http.Request) {
 		LastCloseReason:     diagnostics.LastCloseReason,
 		AccessProblem:       diagnostics.AccessProblem,
 		LatestVersion:       d.client.LatestVersion(),
+		Notice:              d.client.Notice(),
 	})
 }
 
