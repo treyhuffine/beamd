@@ -165,6 +165,11 @@ type Session struct {
 	// last credential check.
 	tunnelLimit atomic.Int64
 
+	// notice (a string) is what the last credential check had to say to the
+	// user, and takesNotices whether the client understands being told later.
+	notice       atomic.Value
+	takesNotices bool
+
 	streamLifecycleMu sync.Mutex
 	streamsClosing    bool
 	streamWG          sync.WaitGroup
@@ -1250,8 +1255,10 @@ func (e *Edge) handleTunnelSession(transport tunnel.Session) {
 		names:          make(map[string]struct{}),
 		hosts:          make(map[string][]string),
 		lastActivity:   time.Now(),
+		takesNotices:   hello.Notices,
 	}
 	e.setTunnelLimit(sess, grant)
+	sess.notice.Store(grant.Notice)
 	if !e.promoteAuthenticated(transport, sess) {
 		e.releaseAuthenticated(workspaceKey)
 		_ = transport.CloseWithError(tunnel.CloseShutdown, "edge shutting down")
@@ -1363,7 +1370,10 @@ func (e *Edge) handleControlMsg(sess *Session, typ string, line []byte) {
 			sess.send(perr)
 			return
 		}
-		sess.send(&proto.Registered{Type: proto.TypeRegistered, Name: name, URL: url, LatestVersion: e.latestVersion()})
+		sess.send(&proto.Registered{
+			Type: proto.TypeRegistered, Name: name, URL: url,
+			LatestVersion: e.latestVersion(), Notice: sess.notice.Load().(string),
+		})
 
 	case proto.TypeUnregister:
 		var msg proto.Unregister

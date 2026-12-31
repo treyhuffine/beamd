@@ -110,6 +110,7 @@ func runCmd(args []string) {
 	// Connect before starting the command, so that a login that ended or an edge
 	// out of reach shows at once and not after the app has booted.
 	visits := &daemon.Visits{}
+	printed := make(chan struct{}) // closed once the link is on screen
 	dialCtx, cancelDial := context.WithTimeout(context.Background(), 30*time.Second)
 	c, err := client.Connect(dialCtx, cfg.Server, cfg.Token, client.Options{
 		InsecureSkipVerify:     *insecure || cfg.InsecureSkipVerify,
@@ -118,9 +119,13 @@ func runCmd(args []string) {
 		Transport:              mustTransport(cfg),
 		OnAccessChange:         reportAccessChange,
 		OnVisit:                visits.Add,
+		OnNotice:               printNotices(printed),
 		Version:                Version,
 	})
 	cancelDial()
+	if why, ok := client.Refused(err); ok {
+		noLink(why)
+	}
 	if err != nil {
 		if why := new(net.OpError); appFirst && errors.As(err, &why) {
 			noLink("couldn't reach " + strings.TrimSuffix(ctx.Server, ":443"))
@@ -235,7 +240,7 @@ func runCmd(args []string) {
 	held := holdTunnel(ctx.AgentSocket, c, label, url, found.Port, visits)
 
 	if *jsonOut {
-		printOpenResult(openResult{URL: url, Name: label, Port: found.Port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Update: updateTo(c.LatestVersion())})
+		printOpenResult(openResult{URL: url, Name: label, Port: found.Port, Slug: c.Slug(), BaseDomain: c.BaseDomain(), Notice: c.Notice(), Update: updateTo(c.LatestVersion())})
 	} else {
 		fmt.Printf("\n%s  →  http://localhost:%d  (running: %s)\n\nYour link is live. Press Ctrl-C to close it and stop the command.\n", url, found.Port, strings.Join(cmd.args, " "))
 		for _, o := range others {
@@ -245,6 +250,7 @@ func runCmd(args []string) {
 		mentionSkill()
 		fmt.Println()
 	}
+	close(printed)
 
 	// Block until the command ends on its own or someone runs `beamd close`
 	// (Ctrl-C is handled above, which exits the process).

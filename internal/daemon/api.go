@@ -26,6 +26,9 @@ type OpenResponse struct {
 	BaseDomain string `json:"baseDomain"`
 	// LatestVersion is the newest beamd the edge knows of, "" if it doesn't say.
 	LatestVersion string `json:"latestVersion,omitempty"`
+	// Notice is what the edge wants the user to know, such as that their data
+	// runs low.
+	Notice string `json:"notice,omitempty"`
 }
 
 // CloseRequest is the body of POST /close.
@@ -73,6 +76,8 @@ type HealthzResponse struct {
 	AccessProblem string `json:"accessProblem,omitempty"`
 	// LatestVersion is what the edge said when it last opened a tunnel.
 	LatestVersion string `json:"latestVersion,omitempty"`
+	// Notice is what the edge wants the user to know now.
+	Notice string `json:"notice,omitempty"`
 }
 
 // ErrorResponse is returned for HTTP errors with structured detail.

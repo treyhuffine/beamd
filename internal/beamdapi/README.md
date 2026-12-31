@@ -18,7 +18,8 @@ One spec, three audiences (tagged + per-operation auth):
 | **Device** | `GET /.well-known/beam-auth`, `POST /api/device/code`, `POST /api/device/token` | none | the **CLI** (`internal/devicecode`) |
 | **Account** | `GET /api/scopes` | user-session bearer | the **CLI** (`beamd orgs --refresh`) |
 | **Internal** | `POST /api/internal/verify-token`, `POST /api/internal/requests`, `GET /api/internal/scope-hostnames`, `GET /api/internal/resolve-host` | shared secret | each **edge** (`internal/auth`, `internal/reqlog`, `internal/edge`) |
-| **Workspace / API Keys / Usage** | `GET /api/v1/*` | workspace API key | public REST (automation) |
+| **Plan / Links** | `GET /api/v1/plan`, `POST /api/v1/plan/checkout`, `POST /api/v1/plan/portal`, `GET /api/v1/links`, `GET /api/v1/requests` | workspace API key or user login | the **CLI** (`usage`, `plan`, `list --all`, `logs`), public REST |
+| **Workspace / API Keys / Usage** | `GET /api/v1/*` | workspace API key or user login | public REST (automation) |
 
 The `DeviceTokenResponse` (`access_token` + `edge` + `scopes`), `VerifyTokenResponse`
 (`kind`/`slug`/`scopes`), `RequestEvent`, and `ScopeRef` types here are the same

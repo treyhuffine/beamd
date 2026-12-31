@@ -18,6 +18,13 @@ import (
 // act in the requested scope.
 var ErrRejected = errors.New("credential rejected")
 
+// Refusal is an ErrRejected with a reason that people should read, such as that
+// their free data ran out.
+type Refusal struct{ Reason string }
+
+func (r *Refusal) Error() string { return "credential refused: " + r.Reason }
+func (r *Refusal) Unwrap() error { return ErrRejected }
+
 // ErrUnavailable means the check gave no definite answer, so nothing is known
 // about the credential. A new connection is still refused, but a live session
 // must be left alone.
@@ -34,6 +41,8 @@ type Grant struct {
 	// the store sets no limit. The configured limit applies, with a safe 25
 	// fallback for HTTP token stores and unlimited by default for file stores.
 	MaxTunnels int
+	// Notice is a sentence for the people who hold the scope's tunnels, or "".
+	Notice string
 }
 
 type Store interface {

@@ -218,7 +218,7 @@ func (c *LocalClient) Visits(ctx context.Context, after int) ([]Visit, error) {
 func decodeErr(resp *http.Response) error {
 	var e ErrorResponse
 	if err := json.NewDecoder(resp.Body).Decode(&e); err == nil && e.Error != "" {
-		return fmt.Errorf("%s: %s", resp.Status, e.Error)
+		return errors.New(e.Error)
 	}
 	return fmt.Errorf("daemon returned %s", resp.Status)
 }
@@ -236,12 +236,16 @@ func Spawn(executable string, args, extraEnv []string) error {
 	return nil
 }
 
-// WaitRunning waits up to 5 seconds for an agent that was just started.
-func WaitRunning(ctx context.Context, socketPath string) error {
+// WaitRunning waits up to 5 seconds for an agent that was just started, or until
+// gaveUp says that it won't.
+func WaitRunning(ctx context.Context, socketPath string, gaveUp func() bool) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if ok, _ := probe(socketPath, 200*time.Millisecond); ok {
 			return nil
+		}
+		if gaveUp() {
+			return errors.New("agent gave up")
 		}
 		select {
 		case <-ctx.Done():

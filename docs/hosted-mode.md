@@ -364,11 +364,24 @@ tunnels, clients and concurrent requests by this ID for the life of the
 connection. Without it, each slug has its own limits. The selected slug still
 determines access and routing.
 
+**`notice`** is an optional sentence for the user, on a key or on a scope, such as
+"You've used 4.1 of your 5 GB of free data for December." The edge passes it on
+when a client connects and when it appears later. The CLI shows it once.
+
 **Response (unknown or revoked credential, or a paused workspace):**
 
 ```
 200 OK
 {"slug": ""}        # or {"kind": "session", "scopes": []}
+```
+
+To say why, add `refused`. A session can have scopes that work and scopes that
+don't in one answer. The user sees the `reason` as it is, so write a full sentence
+that says what to do:
+
+```
+200 OK
+{"slug": "", "refused": [{"slug": "acme", "reason": "You've used your 5 GB of free data for December, so your links are closed until January 1."}]}
 ```
 
 This is the only way to say no. It has to be a `200`, because it also cuts

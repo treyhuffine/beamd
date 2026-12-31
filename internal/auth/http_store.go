@@ -43,10 +43,12 @@ const (
 //	200 OK  {"kind":"session","scopes":[
 //	           {"slug":"trey","max_tunnels":1000},…]}             → user session: a scope SET
 //	200 OK  {"slug":""} / {"scopes":[]}                           → definite reject
+//	           either with "refused":[{"slug":"trey","reason":…}] → what to tell them
 //	anything else                                                 → no answer
 //
-// max_tunnels and workspace_id are optional. They specify the tunnel limit
-// and the workspace shared by all aliases, for both keys and session scopes.
+// max_tunnels, workspace_id and notice are optional. They specify the tunnel
+// limit, the workspace shared by all aliases, and a sentence for whoever holds
+// the tunnels, for both keys and session scopes.
 //
 // For a session the requested scope is authorized against the set; an empty
 // request resolves to the first scope (the default/personal one).
@@ -74,9 +76,10 @@ type HTTPStore struct {
 // httpStoreResult is the verify outcome for one token: what it may do, or why
 // it may do nothing.
 type httpStoreResult struct {
-	grants []Grant // an API key has one; a session has its scopes, default first
-	key    bool    // an API key, which belongs to one workspace
-	err    error   // wraps ErrRejected or ErrUnavailable
+	grants  []Grant              // an API key has one; a session has its scopes, default first
+	refused []verifyTokenRefusal // a session's other scopes, when there's a reason to give
+	key     bool                 // an API key, which belongs to one workspace
+	err     error                // wraps ErrRejected or ErrUnavailable
 }
 
 // grantFor picks the grant for a scope, or the default one for "".
@@ -87,6 +90,11 @@ func (r httpStoreResult) grantFor(scope string) (Grant, error) {
 	for _, g := range r.grants {
 		if scope == "" || g.Slug == scope {
 			return g, nil
+		}
+	}
+	for _, f := range r.refused {
+		if scope == "" || f.Slug == scope {
+			return Grant{}, &Refusal{Reason: f.Reason}
 		}
 	}
 	return Grant{}, ErrRejected
@@ -154,7 +162,7 @@ func (s *HTTPStore) store(token string, res httpStoreResult) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ttl := s.ttl
-	if res.err != nil {
+	if len(res.grants) == 0 {
 		ttl = s.negTTL
 	}
 	if len(s.cache) >= httpStoreCacheMax {
@@ -191,8 +199,12 @@ type verifyTokenResponse struct {
 	Slug        *string             `json:"slug"`
 	WorkspaceID string              `json:"workspace_id,omitempty"`
 	MaxTunnels  int                 `json:"max_tunnels,omitempty"`
+	Notice      string              `json:"notice,omitempty"`
 	User        string              `json:"user,omitempty"`
 	Scopes      *[]verifyTokenScope `json:"scopes"`
+	// Refused are the scopes left out of Scopes, or the one of a rejected key,
+	// that it gives a reason for.
+	Refused []verifyTokenRefusal `json:"refused,omitempty"`
 }
 
 type verifyTokenScope struct {
@@ -200,6 +212,12 @@ type verifyTokenScope struct {
 	Role        string `json:"role"`
 	WorkspaceID string `json:"workspace_id,omitempty"`
 	MaxTunnels  int    `json:"max_tunnels,omitempty"`
+	Notice      string `json:"notice,omitempty"`
+}
+
+type verifyTokenRefusal struct {
+	Slug   string `json:"slug"`
+	Reason string `json:"reason"`
 }
 
 // fetch asks the endpoint about a token. cacheable is false when the endpoint
@@ -274,11 +292,9 @@ func (s *HTTPStore) fetch(ctx context.Context, token string) (res httpStoreResul
 			if scope.Slug == "" {
 				return unavailable("scope missing slug"), false
 			}
-			res.grants = append(res.grants, newGrant(scope.Slug, scope.WorkspaceID, scope.MaxTunnels))
+			res.grants = append(res.grants, newGrant(scope.Slug, scope.WorkspaceID, scope.MaxTunnels, scope.Notice))
 		}
-		if len(res.grants) == 0 {
-			res.err = ErrRejected
-		}
+		res.refused = out.Refused
 		return res, true
 	}
 
@@ -286,14 +302,17 @@ func (s *HTTPStore) fetch(ctx context.Context, token string) (res httpStoreResul
 	switch {
 	case out.Slug == nil:
 		return unavailable("verify endpoint returned neither a slug nor scopes"), false
+	case *out.Slug == "" && len(out.Refused) > 0:
+		// The key's only workspace, whatever name the client knows it by.
+		return httpStoreResult{err: &Refusal{Reason: out.Refused[0].Reason}}, true
 	case *out.Slug == "":
 		return httpStoreResult{err: ErrRejected}, true
 	default:
-		return httpStoreResult{grants: []Grant{newGrant(*out.Slug, out.WorkspaceID, out.MaxTunnels)}, key: true}, true
+		return httpStoreResult{grants: []Grant{newGrant(*out.Slug, out.WorkspaceID, out.MaxTunnels, out.Notice)}, key: true}, true
 	}
 }
 
 // newGrant treats a limit that isn't positive as absent, per the contract.
-func newGrant(slug, workspaceID string, maxTunnels int) Grant {
-	return Grant{Slug: slug, WorkspaceID: workspaceID, MaxTunnels: max(maxTunnels, 0)}
+func newGrant(slug, workspaceID string, maxTunnels int, notice string) Grant {
+	return Grant{Slug: slug, WorkspaceID: workspaceID, MaxTunnels: max(maxTunnels, 0), Notice: notice}
 }

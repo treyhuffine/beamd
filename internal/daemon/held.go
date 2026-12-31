@@ -44,8 +44,9 @@ type Held struct {
 
 // Hold lists a tunnel held by this process. tunnel reports its current state,
 // and closeTunnel takes it offline when someone runs `beamd close`. After that
-// Closed fires and the process should exit. visits answers `beamd logs`.
-func Hold(agentSocket string, tunnel func() ListItem, closeTunnel func(), visits *Visits) (*Held, error) {
+// Closed fires and the process should exit. retryNow tries the edge again right
+// away, and visits answers `beamd logs`.
+func Hold(agentSocket string, tunnel func() ListItem, closeTunnel, retryNow func(), visits *Visits) (*Held, error) {
 	if agentSocket == "" {
 		return nil, errors.New("no agent socket path")
 	}
@@ -72,6 +73,7 @@ func Hold(agentSocket string, tunnel func() ListItem, closeTunnel func(), visits
 		writeJSON(w, http.StatusOK, []ListItem{item})
 	})
 	mux.HandleFunc("GET /visits", visits.serve)
+	mux.HandleFunc("POST /retry", retry(retryNow))
 	mux.HandleFunc("POST /close", func(w http.ResponseWriter, r *http.Request) {
 		var req CloseRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -140,6 +142,25 @@ func ListAll(ctx context.Context, agentSocket string) ([]ListItem, error) {
 		items = append(items, held.item)
 	}
 	return items, nil
+}
+
+func retry(now func()) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		now()
+		writeJSON(w, http.StatusOK, struct{}{})
+	}
+}
+
+// RetryAll brings an account's links on this computer back right away once the
+// edge accepts it again. Without it they try every few minutes. Processes from
+// before 0.0.20 don't know the request, and keep to that.
+func RetryAll(ctx context.Context, agentSocket string) {
+	for _, socket := range OpenSockets(ctx, agentSocket) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://unix/retry", nil)
+		if resp, err := NewLocalClient(socket).http.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}
 }
 
 // CloseAny closes a tunnel by name wherever it is held. A foreground command

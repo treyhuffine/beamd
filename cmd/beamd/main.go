@@ -79,6 +79,10 @@ func main() {
 		listCmd(os.Args[2:])
 	case "logs":
 		logsCmd(os.Args[2:])
+	case "usage":
+		usageCmd(os.Args[2:])
+	case "plan":
+		planCmd(os.Args[2:])
 	case "status":
 		statusCmd(os.Args[2:])
 	case "mcp":
@@ -121,10 +125,14 @@ The first time, beamd asks you to approve this computer in a browser.
 links:
   open            give an app a link until the command ends (-d: until you close it)
   run             start an app and give it a link: run [script or command...]
-  list            list the links open on this computer
-  logs            show the visits to them: logs [name] [-f to keep watching]
+  list            list the links open on this computer (--all: on every computer)
+  logs            show visits: logs [name] [-f to keep watching] [--since 2d] [--all]
   close           close a link by name or port
   status          show the account, the background agent and the connection
+
+your plan:
+  usage           show this month's data, and which links used it
+  plan            show the plans, or switch: plan <name>. You pay on Stripe's page
 
 accounts:
   login           log in (self-hosted: login --server <edge> [--token <t>])
