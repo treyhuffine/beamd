@@ -171,6 +171,12 @@ func (s *fakeSite) last() string {
 	return s.requests[len(s.requests)-1]
 }
 
+func (s *fakeSite) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.requests)
+}
+
 func planJSON(plan, name string, usedMB, includedGB int, more string) string {
 	return fmt.Sprintf(`{"workspace":"acme","plan":%q,"name":%q,
 		"periodStart":"2026-12-01T00:00:00.000Z","periodEnd":"2027-01-01T00:00:00.000Z",
@@ -243,8 +249,8 @@ Need more? Run ` + "`beamd plan`\n"; code != 0 || got != want {
 func TestCLI_Plan(t *testing.T) {
 	beamd, _ := buildBinaries(t)
 	site, env, cfg, _ := startSite(t)
-	site.answers["POST /plan/checkout"] = `{"url":"https://checkout.stripe.test/pay"}`
-	site.answers["POST /plan/portal"] = `{"url":"https://billing.stripe.test/portal"}`
+	site.set(0, "POST /plan/checkout", `{"url":"https://checkout.stripe.test/pay"}`)
+	site.set(0, "POST /plan/portal", `{"url":"https://billing.stripe.test/portal"}`)
 	plan := func(args ...string) (string, string, int) {
 		return runBeamd(t, env, beamd, append([]string{"plan", "--config", cfg}, args...)...)
 	}
@@ -345,7 +351,7 @@ func TestCLI_LinksAndVisitsOfEveryComputer(t *testing.T) {
 	port := strconv.Itoa(startDummyApp(t, "web"))
 	here := startCLI(t, env, beamd, "open", port, "--as", "web", "--config", cfg)
 	here.waitFor("Your link is live")
-	site.answers["GET /links"] = `{"links":[{"name":"docs","url":"https://docs.acme.` + testBaseDomain + `"},{"name":"web","url":"https://web.acme.` + testBaseDomain + `"}]}`
+	site.set(0, "GET /links", `{"links":[{"name":"docs","url":"https://docs.acme.`+testBaseDomain+`"},{"name":"web","url":"https://web.acme.`+testBaseDomain+`"}]}`)
 
 	list, stderr, code := runBeamd(t, env, beamd, "list", "--all", "--config", cfg)
 	lines := strings.Split(strings.TrimSpace(list), "\n")
@@ -373,21 +379,21 @@ func TestCLI_LinksAndVisitsOfEveryComputer(t *testing.T) {
 		return fmt.Sprintf(`{"id":%q,"startedAt":%q,"link":%q,"host":"h","method":"GET","path":%s,"status":200,"outcome":"ok","websocket":false,"ttfbMs":12,"bytesIn":0,"bytesOut":1%s}`,
 			id, at.Format("2006-01-02T15:04:05.000Z"), link, path, more)
 	}
-	site.answers["GET /requests"] = `{"requests":[` + strings.Join([]string{
+	site.set(0, "GET /requests", `{"requests":[`+strings.Join([]string{
 		visit("3", now, "docs", `"/new"`, ""),
 		visit("2", now.Add(-time.Second), "docs", "null", `,"websocket":true,"ttfbMs":null`),
 		visit("1", now.Add(-48*time.Hour), "old", `"/first"`, ""),
-	}, ",") + `]}`
+	}, ",")+`]}`)
 	logs := func(args ...string) (string, string, int) {
 		return runBeamd(t, env, beamd, append([]string{"logs", "--config", cfg}, args...)...)
 	}
 
 	// Links open here answer for themselves, without the website.
-	asked := len(site.requests)
+	asked := site.count()
 	if got, _, _ := logs(); !strings.Contains(got, "/here") || strings.Contains(got, "/new") {
 		t.Errorf("logs:\n%s", got)
 	}
-	if len(site.requests) != asked {
+	if site.count() != asked {
 		t.Errorf("asked the website %q for a link that's open here", site.last())
 	}
 
