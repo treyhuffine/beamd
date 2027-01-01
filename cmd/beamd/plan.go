@@ -74,7 +74,7 @@ func usageReport(p *beamdapi.PlanStatus) string {
 	case p.Notice != nil:
 		fmt.Fprintf(&b, "\n%s\n", sentence(*p.Notice))
 	case p.Plan == "free":
-		fmt.Fprintf(&b, "\nNeed more? Run `%s plan`\n", self())
+		fmt.Fprintf(&b, "\nNeed more? Run `%s plan`, or go to %s\n", self(), p.BillingUrl)
 	}
 	return b.String()
 }
@@ -226,7 +226,7 @@ func planReport(p *beamdapi.PlanStatus) string {
 		for _, o := range p.Plans {
 			commands = append(commands, fmt.Sprintf("`%s plan %s`", self(), o.Id))
 		}
-		fmt.Fprintf(&b, "To choose one, run %s. You pay on Stripe's page.\n", strings.Join(commands, " or "))
+		fmt.Fprintf(&b, "To choose one, run %s. You pay on Stripe's page.\nOr choose on the website: %s\n", strings.Join(commands, " or "), p.BillingUrl)
 	default:
 		fmt.Fprintf(&b, "To change or cancel it, update your card or see invoices, run `%s plan --manage`\n", self())
 	}

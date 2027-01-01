@@ -213,7 +213,7 @@ func TestCLI_Usage(t *testing.T) {
   web     2.9 GB  8,412 requests
   api     812 MB      1 request
 
-Need more? Run ` + "`beamd plan`\n"; code != 0 || got != want {
+Need more? Run ` + "`beamd plan`, or go to https://www.beamd.test/dashboard/billing\n"; code != 0 || got != want {
 		t.Errorf("exit %d, %s\n%s\nwant:\n%s", code, stderr, got, want)
 	}
 	if got := site.last(); got != "GET /plan?workspace=acme" {
@@ -264,7 +264,7 @@ func TestCLI_Plan(t *testing.T) {
   Pro     $20 a month, or $192 a year
           200 GB of data a month
 
-To choose one, run ` + "`beamd plan basic` or `beamd plan pro`. You pay on Stripe's page.\n"; code != 0 || got != want {
+To choose one, run ` + "`beamd plan basic` or `beamd plan pro`. You pay on Stripe's page.\nOr choose on the website: https://www.beamd.test/dashboard/billing\n"; code != 0 || got != want {
 		t.Errorf("exit %d, %s\n%s\nwant:\n%s", code, stderr, got, want)
 	}
 

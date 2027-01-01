@@ -5,6 +5,13 @@ All notable changes to beamd are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.0.21] - 2027-01-01
+
+### Changed
+
+- On Free, `beamd plan` and `beamd usage` also give the address of the billing page on
+  the website.
+
 ## [0.0.20] - 2026-12-31
 
 ### Added
